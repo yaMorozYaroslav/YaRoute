@@ -79,13 +79,34 @@ export function preparePublicIniPlan(input: PublicIniPlanInput) {
       {key:'typed_target_paths_config_and_status', required:true, owner:'authorized-external-connector'},
       {key:'mandatory_visible_render_receipts', required:true, owner:'conversation-renderer'},
     ],
+    // The tenant's inability to call private NestNyxPro is the intended
+    // authorization boundary, not a missing public initialization source.
+    // Avoid turning this into a request to change private OAuth allowlists.
+    authorityAccess: {
+      privatePro: {
+        status: 'NOT_REQUIRED_FOR_PUBLIC_INI',
+        authorizationFailureDisposition: 'EXPECTED_PRIVATE_BOUNDARY',
+        retryPrivatePro: false,
+        grantPrivateOperatorAccess: false,
+      },
+      canonicalSources: {
+        status: 'NOT_READ',
+        owner: 'independently_authorized_provider',
+        reason: 'NO_OWNER_VERIFIED_SOURCE_READ_RECEIPTS',
+        missingDriveSearchDisposition: 'ACCESS_OR_DISCOVERY_UNRESOLVED_NOT_PROOF_OF_ABSENCE',
+      },
+      targetOwnership: Object.fromEntries(targets.map(name =>
+        [name, {status:'UNVERIFIED', owner:null, sourceReadVerified:false}])),
+    },
     warnings: [
       'Targets are lexical candidates, not verified Area or Core Skill resolutions.',
       'Global routing scope does not authorize private or other-user resources.',
       'No authoritative source, target status, or canonical lineage was read by this Dev tool.',
+      'Private NestNyxPro access is not necessary for public initialization and a private 403 is expected, not a request for operator access.',
+      'An empty Drive search under one account does not prove canonical bundles are absent under the owning account.',
       ...(unresolvedTokens.length ? ['Single-letter tokens require Head resolution and were not added as targets.'] : []),
     ],
-    nextAction: 'Resolve the exact sources through this OAuth user’s separately authorized provider; apply current canonical Head semantics; report explicit missing gates and visible-render receipts.',
+    nextAction: 'Discover the current canonical source pointers with the verified owning Drive account; read and hash the exact Head/Body/Footer/paths bytes; resolve each requested target; obtain visible render and conversation FIF readback separately. Do not retry private Pro or change its allowlist.',
     canonicalReadVerified: false,
     fif: null,
     files_to_paste: [],
