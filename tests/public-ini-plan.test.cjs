@@ -63,3 +63,31 @@ test('original chat input leaves dangling I unresolved, never silently makes it 
   assert.equal(r.depth,'normal');
   assert.ok(r.warnings.some(x=>x.includes('Single-letter')));
 });
+
+test('private Pro 403 is an expected boundary rather than a public INI blocker',()=>{
+ const result=preparePublicIniPlan({target:'WebArt JobApps TechLab GNo'});
+ assert.equal(result.status,'PARTIAL_DIAGNOSTIC');
+ assert.equal(result.modifier,'oGN');
+ assert.equal(result.authorityAccess.privatePro.status,'NOT_REQUIRED_FOR_PUBLIC_INI');
+ assert.equal(result.authorityAccess.privatePro.authorizationFailureDisposition,'EXPECTED_PRIVATE_BOUNDARY');
+ assert.equal(result.authorityAccess.privatePro.retryPrivatePro,false);
+ assert.equal(result.authorityAccess.privatePro.grantPrivateOperatorAccess,false);
+ assert.match(result.nextAction,/Do not retry private Pro/);
+ assert.equal(result.canonicalReadVerified,false);
+ assert.equal(result.fif,null);
+ assert.equal(result.canonicalChanged,false);
+});
+test('unverified source owner and no-search-match must not be reported as missing/deleted canonical bundles',()=>{
+ const r=preparePublicIniPlan({target:'WebArt JobApps TechLab GNo'});
+ assert.equal(r.authorityAccess.canonicalSources.status,'NOT_READ');
+ assert.equal(r.authorityAccess.canonicalSources.missingDriveSearchDisposition,
+   'ACCESS_OR_DISCOVERY_UNRESOLVED_NOT_PROOF_OF_ABSENCE');
+ assert.deepEqual(Object.keys(r.authorityAccess.targetOwnership),['WebArt','JobApps','TechLab']);
+ for(const v of Object.values(r.authorityAccess.targetOwnership)){
+   assert.equal(v.status,'UNVERIFIED');
+   assert.equal(v.owner,null);
+   assert.equal(v.sourceReadVerified,false);
+ }
+ assert.ok(r.missingGates.includes('all_required_source_reads_verified'));
+ assert.ok(r.missingGates.includes('conversation_fif_persisted_and_read_back'));
+});
