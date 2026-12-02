@@ -661,6 +661,14 @@ export class McpService {
     },async({id,installationId})=>this.safeTool(()=>
       this.connections.beginGithub(this.connectorOwner(),id,installationId)));
 
+    server.registerTool('nyx_connection_github_repositories',{
+      title:'Discover GitHub repositories allowed by my connection',
+      description:'Metadata-only installation inventory filtered by current tenant, selected resource and provider grants. Pages may be empty when repositories are not selected.',
+      inputSchema:z.object({id:z.string().uuid(),page:z.number().int().min(1).max(100).optional()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,page})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.githubApp.discoverRepositories(this.connectorOwner(),id,page))));
+
     server.registerTool('nyx_connection_github_repository',{
       title:'Inspect an authorized GitHub repository',
       description:'Read-only GitHub REST repository metadata with repo-scoped App token.',
@@ -691,6 +699,62 @@ export class McpService {
       annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     },async({id,repo,path,ref})=>this.safeTool(()=>
       this.limitedConnectionApi(id,()=>this.github.fileText(this.connectorOwner(),id,repo,path,ref))));
+
+    server.registerTool('nyx_connection_github_tree',{
+      title:'Inspect authorized GitHub file tree',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),ref:z.string().min(1).max(120),recursive:z.boolean().optional()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,ref,recursive})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.tree(this.connectorOwner(),id,repo,ref,recursive))));
+
+    server.registerTool('nyx_connection_github_search_files',{
+      title:'Search text in explicit authorized file paths',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),ref:z.string().min(1).max(120),paths:z.array(z.string().min(1).max(600)).min(1).max(8),query:z.string().min(1).max(200)}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,ref,paths,query})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.searchFiles(this.connectorOwner(),id,repo,ref,paths,query))));
+
+    server.registerTool('nyx_connection_github_pull_files',{
+      title:'Read paged PR changed files and bounded patches',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),number:z.number().int().positive(),page:z.number().int().min(1).max(100).optional()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,number,page})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.pullFiles(this.connectorOwner(),id,repo,number,page))));
+
+    server.registerTool('nyx_connection_github_pull_discussion',{
+      title:'Read paged PR reviews and comments',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),number:z.number().int().positive(),kind:z.enum(['reviews','comments','conversation']),page:z.number().int().min(1).max(100).optional()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,number,kind,page})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.pullDiscussion(this.connectorOwner(),id,repo,number,kind,page))));
+
+    server.registerTool('nyx_connection_github_file_range',{
+      title:'Read bounded lines from authorized text files',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),path:z.string().min(1).max(600),ref:z.string().min(1).max(120),startLine:z.number().int().min(1).max(200000),lineCount:z.number().int().min(1).max(500)}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,path,ref,startLine,lineCount})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.fileRange(this.connectorOwner(),id,repo,path,ref,startLine,lineCount))));
+
+    server.registerTool('nyx_connection_github_job_logs',{
+      title:'Read bounded GitHub Actions job logs',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),jobId:z.number().int().positive()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,jobId})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.jobLogs(this.connectorOwner(),id,repo,jobId))));
+
+    server.registerTool('nyx_connection_github_artifact_download',{
+      title:'Download small complete authorized GitHub Actions ZIP artifact',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),artifactId:z.number().int().positive()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,artifactId})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.artifactDownload(this.connectorOwner(),id,repo,artifactId))));
+
+    server.registerTool('nyx_connection_github_artifacts',{
+      title:'Read CI artifact metadata without download credentials',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),runId:z.number().int().positive(),page:z.number().int().min(1).max(100).optional()}),
+      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
+    },async({id,repo,runId,page})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.github.artifacts(this.connectorOwner(),id,repo,runId,page))));
 
     server.registerTool('nyx_connection_github_branches',{
       title:'List branches through authorized GitHub API',
@@ -901,6 +965,18 @@ export class McpService {
       annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
     },async({id,repo,branch,path,content,message,sha})=>this.safeTool(()=>
       this.limitedConnectionApi(id,()=>this.githubWrites.commitFile(this.connectorOwner(),id,repo,branch,path,content,message,sha))));
+
+    server.registerTool('nyx_connection_github_commit_files',{
+      title:'Atomically commit multiple files on a NYX review branch',
+      description:'Requires exact head SHA and existing file blob SHAs. No deletes, force pushes, protected/default branch edits or infrastructure changes.',
+      inputSchema:z.object({id:z.string().uuid(),repo:z.string().min(3).max(200),
+        branch:z.string().min(5).max(100),expectedHeadSha:z.string().regex(/^[a-f0-9]{40}$/),
+        files:z.array(z.object({path:z.string().min(1).max(400),content:z.string().max(65536),
+          expectedBlobSha:z.string().regex(/^[a-f0-9]{40}$/).optional()})).min(1).max(10),
+        message:z.string().min(1).max(160)}),
+      annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
+    },async({id,repo,branch,expectedHeadSha,files,message})=>this.safeTool(()=>
+      this.limitedConnectionApi(id,()=>this.githubWrites.commitFiles(this.connectorOwner(),id,repo,branch,expectedHeadSha,files,message))));
 
     server.registerTool('nyx_connection_github_draft_pr',{
       title:'Open a draft PR for a NYX branch',

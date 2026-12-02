@@ -47,7 +47,7 @@ export class GithubWriteConnector {
       throw new Error('GITHUB_INFRASTRUCTURE_WRITE_FORBIDDEN');
   }
   private async call(owner:string,id:string,repo:string,
-    capability:ConnectorCapability,method:'GET'|'POST'|'PUT',suffix:string,
+    capability:ConnectorCapability,method:'GET'|'POST'|'PUT'|'PATCH',suffix:string,
     body?:unknown,boundary?:{branch?:string;path?:string}) {
     this.repoName(repo);
     const conn=await this.registry.requireResource(owner,id,capability,
@@ -719,6 +719,98 @@ export class GithubWriteConnector {
       throw new Error('GITHUB_COMMIT_RESPONSE_INVALID');
     return {repo,branch,path,commitSha,mode:sha?'update':'create'};
   }
+  /** Atomic text changes on an existing, unprotected review branch. No deletes or force pushes. */
+  async commitFiles(owner:string,id:string,repo:string,branch:string,expectedHeadSha:string,
+    files:{path:string;content:string;expectedBlobSha?:string}[],message:string) {
+    this.repoName(repo);this.workingBranch(branch);
+    if(!branch.startsWith('nyx/'))throw new Error('GITHUB_REVIEW_BRANCH_REQUIRED');
+    if(!/^[a-f0-9]{40}$/.test(expectedHeadSha))throw new Error('GITHUB_BASE_SHA_INVALID');
+    if(!Array.isArray(files)||files.length<1||files.length>10)
+      throw new Error('GITHUB_FILES_INVALID');
+    if(typeof message!=='string'||!message.trim()||message.length>160)
+      throw new Error('GITHUB_COMMIT_MESSAGE_INVALID');
+    let bytes=0;
+    for(const f of files){
+      this.writablePath(f.path);
+      if(typeof f.content!=='string'||f.content.includes('\x00')||
+         Buffer.byteLength(f.content,'utf8')>65536)throw new Error('GITHUB_FILE_SIZE_OR_ENCODING_INVALID');
+      bytes+=Buffer.byteLength(f.content,'utf8');
+      if(f.expectedBlobSha!==undefined&&!/^[a-f0-9]{40}$/.test(f.expectedBlobSha))
+        throw new Error('GITHUB_FILE_SHA_INVALID');
+    }
+    const paths=files.map(f=>f.path);
+    if(bytes>131072||new Set(paths).size!==paths.length||
+       paths.some(p=>paths.some(q=>q!==p&&q.startsWith(p+'/'))))
+      throw new Error('GITHUB_FILES_INVALID');
+    const boundary={branch};
+    // Git data writes operate on complete trees/refs, so path-only grants fail closed.
+    await this.registry.requireResource(owner,id,'contents:write',{kind:'repository',id:repo,branch});
+    for(const path of paths)await this.registry.requireResource(owner,id,'contents:write',{kind:'repository',id:repo,branch,path});
+    if(branch===await this.defaultBranch(owner,id,repo,'contents:write',boundary))
+      throw new Error('GITHUB_DEFAULT_BRANCH_WRITE_FORBIDDEN');
+    const branchPath='/branches/'+encodeURIComponent(branch);
+    const check=async()=>{
+      const b=await this.call(owner,id,repo,'contents:write','GET',branchPath,undefined,boundary);
+      if(b?.name!==branch||b?.protected!==false||b?.commit?.sha!==expectedHeadSha)
+        throw new Error('GITHUB_BRANCH_HEAD_OR_PROTECTION_CHANGED');
+    };
+    await check();
+    const parent=await this.call(owner,id,repo,'contents:write','GET','/git/commits/'+expectedHeadSha,undefined,boundary);
+    const base=parent?.tree?.sha;
+    if(parent?.sha!==expectedHeadSha||typeof base!=='string'||!/^[a-f0-9]{40}$/.test(base))
+      throw new Error('GITHUB_COMMIT_RESPONSE_INVALID');
+    // Read exact tree paths, not arbitrary supplied object IDs. Verify every
+    // existing target is a regular file and that no ancestor is a blob/submodule.
+    const treeCache=new Map<string,any[]>();
+    const children=async(sha:string)=>{
+      if(!treeCache.has(sha)){
+        const t=await this.call(owner,id,repo,'contents:write','GET','/git/trees/'+sha,undefined,boundary);
+        if(t?.sha!==sha||t.truncated!==false||!Array.isArray(t.tree))
+          throw new Error('GITHUB_TREE_UNVERIFIED');
+        treeCache.set(sha,t.tree);
+      }
+      return treeCache.get(sha)!;
+    };
+    for(const f of files){
+      const parts=f.path.split('/');let tree=base,existing:any;
+      for(let i=0;i<parts.length;i++){
+        existing=(await children(tree)).find(x=>x.path===parts[i]);
+        if(!existing)break;
+        if(i<parts.length-1){
+          if(existing.type!=='tree'||existing.mode!=='040000'||!/^[a-f0-9]{40}$/.test(existing.sha))
+            throw new Error('GITHUB_PATH_CONFLICT');
+          tree=existing.sha;
+        }
+      }
+      if(existing&&(existing.type!=='blob'||!['100644','100755'].includes(existing.mode)))
+        throw new Error('GITHUB_PATH_CONFLICT');
+      if(existing?.sha!==f.expectedBlobSha)throw new Error('GITHUB_FILE_SHA_MISMATCH');
+    }
+    // Existing file modes must be preserved; retrieve from the cached verified trees.
+    const entries=[];
+    for(const f of files){
+      const parts=f.path.split('/');let tree=base,existing:any;
+      for(let i=0;i<parts.length;i++){
+        existing=(await children(tree)).find(x=>x.path===parts[i]);
+        if(!existing)break;
+        if(i<parts.length-1)tree=existing.sha;
+      }
+      entries.push({path:f.path,mode:existing?.mode??'100644',type:'blob',content:f.content});
+    }
+    const nextTree=await this.call(owner,id,repo,'contents:write','POST','/git/trees',{base_tree:base,tree:entries},boundary);
+    if(!/^[a-f0-9]{40}$/.test(nextTree?.sha??''))throw new Error('GITHUB_TREE_UNVERIFIED');
+    const commit=await this.call(owner,id,repo,'contents:write','POST','/git/commits',
+      {message:message.trim(),tree:nextTree.sha,parents:[expectedHeadSha]},boundary);
+    if(!/^[a-f0-9]{40}$/.test(commit?.sha??''))throw new Error('GITHUB_COMMIT_RESPONSE_INVALID');
+    await check();
+    const result=await this.call(owner,id,repo,'contents:write','PATCH',
+      '/git/refs/heads/'+branch.split('/').map(encodeURIComponent).join('/'),{sha:commit.sha,force:false},boundary);
+    if(result?.object?.sha!==commit.sha)throw new Error('GITHUB_REF_UPDATE_UNVERIFIED');
+    const verified=await this.call(owner,id,repo,'contents:write','GET',branchPath,undefined,boundary);
+    if(verified?.commit?.sha!==commit.sha)throw new Error('GITHUB_REF_READBACK_UNVERIFIED');
+    return {repo,branch,commitSha:commit.sha,previousHeadSha:expectedHeadSha,files:paths,verified:true};
+  }
+
   /** Open a DRAFT pull request only, targeting the repository's default branch. */
   async draftPull(owner:string,id:string,repo:string,branch:string,
     title:string,body='') {
