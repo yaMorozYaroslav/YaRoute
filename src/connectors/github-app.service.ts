@@ -181,6 +181,41 @@ export class GithubAppService {
       String(id),verified.account.login,verifiedGrants(verified.permissions??{}),names);
   }
 
+  /** Discover installation repositories, returning only owner-selected metadata grants. */
+  async discoverRepositories(ownerId:string,connectionId:string,page=1) {
+    if(!Number.isSafeInteger(page)||page<1||page>100)throw new Error('GITHUB_PAGE_INVALID');
+    const registry=this.connections.registryPolicy();
+    const c=await registry.require(ownerId,connectionId,'repository:metadata');
+    if(c.provider!=='github'||!c.installationId||!/^[1-9]\d{0,19}$/.test(c.installationId))
+      throw new Error('GITHUB_INSTALLATION_REQUIRED');
+    const installation=await requestGitHub('/app/installations/'+c.installationId,'GET',appJwt()) as GitHubInstallation;
+    if(String(installation.id)!==c.installationId||installation.app_id!==githubAppConfig().appId||
+       installation.account?.login!==c.externalAccountId)throw new Error('GITHUB_INSTALLATION_MISMATCH');
+    // Installation-wide token is metadata-only, used exclusively by this fixed endpoint.
+    // No token, unselected repository, or unfiltered provider total is returned.
+    const token=await requestGitHub('/app/installations/'+c.installationId+'/access_tokens','POST',appJwt(),
+      {permissions:{metadata:'read'}});
+    if(typeof token.token!=='string'||token.token.length<15)throw new Error('GITHUB_TOKEN_UNAVAILABLE');
+    const response=await boundedJson(await fetch('https://api.github.com/installation/repositories?per_page=20&page='+page,{
+      method:'GET',headers:{...jsonAccept,Authorization:'Bearer '+token.token},
+      redirect:'error',signal:AbortSignal.timeout(10000),
+    }),250000);
+    if(!Array.isArray(response.repositories))throw new Error('GITHUB_RESPONSE_INVALID');
+    const repositories=[];
+    for(const entry of response.repositories){
+      if(typeof entry.full_name!=='string'||!/^[\w.-]+\/[\w.-]+$/.test(entry.full_name)||entry.full_name.includes('..'))continue;
+      try{
+        await registry.requireResource(ownerId,connectionId,'repository:metadata',{kind:'repository',id:entry.full_name});
+      }catch(error){
+        if(error instanceof Error&&error.message==='CONNECTOR_RESOURCE_FORBIDDEN')continue;
+        throw error;
+      }
+      repositories.push({fullName:entry.full_name,private:entry.private,defaultBranch:entry.default_branch,
+        archived:entry.archived});
+    }
+    return {page,mayHaveMore:response.repositories.length===20,repositories};
+  }
+
   /** Reconcile existing connection grants using the App's trusted installation identity. */
   async refreshInstallationGrants(ownerId:string,connectionId:string) {
     const connection=await this.connections.getOwned(ownerId,connectionId);
