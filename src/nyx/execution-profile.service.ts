@@ -89,10 +89,16 @@ export class NyxExecutionProfileService {
     // Never promote an observed hash or execute text from an observed overlay.
     const keyReceipts: Array<{ key: string; sha256: string }> = [];
     const keyWarnings: string[] = [];
-    for (const source of profile.keySources) {
-      let content: string;
-      try { content = await this.store.read(source.ref, 256 * 1024); }
-      catch {
+    const keyReads: Array<string | undefined> = [];
+    for (let offset = 0; offset < profile.keySources.length; offset += 4) {
+      keyReads.push(...await Promise.all(profile.keySources.slice(offset, offset + 4).map(async source => {
+        try { return await this.store.read(source.ref, 256 * 1024); }
+        catch { return undefined; }
+      })));
+    }
+    for (const [index, source] of profile.keySources.entries()) {
+      const content = keyReads[index];
+      if (content === undefined) {
         if (source.mode === 'observe') {
           keyWarnings.push(`KEY_OBSERVE_SOURCE_UNAVAILABLE:${source.key}`);
           continue;
