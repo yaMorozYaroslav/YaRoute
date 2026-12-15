@@ -129,12 +129,50 @@ body{max-width:900px;padding:clamp(10px,2.8vw,22px);line-height:1.45}
 .nyx-provider-list .nyx-connection-detail{opacity:.76;font-size:12px;overflow-wrap:anywhere}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--nyx-accent);outline-offset:2px}
 @media(max-width:520px){#nyx-account-bar{grid-template-columns:1fr}#nyx-quick>.muted{display:none}}
+.worker-workspace{background:#101821;color:#edf5fb;border-color:#344456;padding:16px}
+.worker-header,.worker-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.worker-header{justify-content:space-between;margin-bottom:12px}
+.worker-header h2{margin:0}
+.worker-badge{background:#332a1a;color:#ffdd9c;border:1px solid #6b5229;border-radius:6px;padding:3px 8px;font-size:12px}
+.worker-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.worker-block{background:#172331;border:1px solid #344456;border-radius:8px;min-width:0;overflow:hidden}
+.worker-block h3{margin:0;padding:10px 12px;border-bottom:1px solid #344456;font-size:13px}
+.worker-editor,.worker-console{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:145px;margin:0;padding:12px;border:0;border-radius:0;background:#0d141c;color:#edf5fb;font:13px/1.6 ui-monospace,monospace}
+.worker-editor{resize:vertical}
+.worker-console{white-space:pre-wrap;overflow-wrap:anywhere;color:#bacbd8}
+.worker-actions{margin-top:12px}
+.worker-actions button{background:#243647;border-color:#52677b}
+.worker-actions button:disabled{cursor:default}
+.worker-meta{margin:8px 0 0;color:#bacbd8;font-size:12px}
+@media(max-width:620px){.worker-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
 <div id="nyx-quick">
 <strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyx Dev' : '🟣 NestNyx Pro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
 <button id="nyx-add" type="button" title="Add a connection" aria-label="Add a connection" aria-expanded="false" aria-controls="nyx-add-menu"><span class="nyx-plus-mark" aria-hidden="true"></span></button>
 </div>
+${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-cloud-worker-heading">
+<div class="worker-header">
+  <h2 id="nyx-cloud-worker-heading">Google Cloud VM</h2>
+  <span class="worker-badge">Session unavailable</span>
+</div>
+<div class="worker-grid">
+  <div class="worker-block">
+    <h3><label for="nyx-worker-script">Bash editor</label></h3>
+    <textarea id="nyx-worker-script" class="worker-editor" spellcheck="false" autocapitalize="off" autocomplete="off">hostname</textarea>
+  </div>
+  <div class="worker-block">
+    <h3>Console</h3>
+    <pre class="worker-console">Connect a worker session to see command output here.</pre>
+  </div>
+</div>
+<div class="worker-actions">
+  <button type="button" disabled aria-describedby="nyx-worker-session-note">Run in terminal</button>
+  <button id="nyx-worker-copy" type="button">Copy script</button>
+</div>
+<p class="worker-meta" id="nyx-worker-session-note">The Dev session bridge is pending. You can paste your script into your existing SSH session.</p>
+<p class="worker-meta" id="nyx-worker-copy-status" role="status" hidden></p>
+</section>` : ''}
 <div id="nyx-account-bar" aria-label="Current session and selected storage account">
  <div><div class="kicker">Current Google login for this panel</div>
  <div id="nyx-session-account-state" role="status" aria-live="polite">Identifying the OAuth connection…</div>
@@ -223,6 +261,19 @@ const root=document.getElementById('connection-list');
 const rcloneRoot=document.getElementById('rclone-list');
 const rcloneStatus=document.getElementById('rclone-status');
 const status=document.getElementById('message');
+document.getElementById('nyx-worker-copy')?.addEventListener('click',async()=>{
+ const editor=document.getElementById('nyx-worker-script');
+ const feedback=document.getElementById('nyx-worker-copy-status');
+ feedback.hidden=false;
+ try{
+  await navigator.clipboard.writeText(editor.value);
+  feedback.textContent='Script copied.';
+ }catch{
+  editor.focus();
+  editor.select();
+  feedback.textContent='Script selected. Press Ctrl+C or Command+C to copy.';
+ }
+});
 const remoteReadChecks=new Map();
 const pending=new Map();let rpcId=0,connecting;
 function request(method,params){
