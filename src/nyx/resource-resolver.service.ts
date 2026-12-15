@@ -14,19 +14,21 @@ export class NyxResourceResolver {
     // Scoped chat initialization always exposes the compact human paths.md. Normal/Deep registries
     // are verification/routing context and stay hidden unless a later command explicitly returns them.
     const pathsRef = locator.paths.basic;
-    const paths = await this.store.read(pathsRef);
-    const resources = this.markdownRoutes(paths);
-    const files: LoadedSource[] = [{ key: 'paths', ref: pathsRef, content: paths, sha256: sha256(paths), bytes: Buffer.byteLength(paths), visible: plan.contract.pathsVisible }];
-    const warnings: string[] = [];
-    if (plan.depth !== 'basic') {
+    const readDepthRegistry = async () => {
+      if (plan.depth === 'basic') return undefined;
       const depthRef = locator.paths[plan.depth];
       if (!depthRef) throw new Error(`DEPTH_REGISTRY_UNAVAILABLE:${plan.depth}`);
       try {
         const content = await this.store.read(depthRef);
         this.validateDepthRegistry(content, plan.depth);
-        files.push({ key: `${plan.depth}_paths`, ref: depthRef, content, sha256: sha256(content), bytes: Buffer.byteLength(content), visible: false });
+        return { key: `${plan.depth}_paths`, ref: depthRef, content, sha256: sha256(content), bytes: Buffer.byteLength(content), visible: false };
       } catch { throw new Error(`DEPTH_REGISTRY_UNAVAILABLE:${plan.depth}`); }
-    }
+    };
+    const [paths, depthRegistry] = await Promise.all([this.store.read(pathsRef), readDepthRegistry()]);
+    const resources = this.markdownRoutes(paths);
+    const files: LoadedSource[] = [{ key: 'paths', ref: pathsRef, content: paths, sha256: sha256(paths), bytes: Buffer.byteLength(paths), visible: plan.contract.pathsVisible }];
+    const warnings: string[] = [];
+    if (depthRegistry) files.push(depthRegistry);
 
     const pending: Array<{ key: string; ref: ResourceRef; required: boolean; visible: boolean }> = [];
     const identities = new Map<string, typeof pending[number]>();
