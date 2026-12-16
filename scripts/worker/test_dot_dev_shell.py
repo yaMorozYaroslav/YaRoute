@@ -15,6 +15,11 @@ class DevShellTest(unittest.TestCase):
         self.assertIn("--property=NoNewPrivileges=yes", args)
         self.assertIn("--property=KillMode=control-group", args)
         self.assertIn("--property=ProtectHome=yes", args)
+        self.assertIn("--property=PrivateNetwork=yes", args)
+        self.assertIn("--property=PrivateIPC=yes", args)
+        self.assertIn("--property=RestrictAddressFamilies=none", args)
+        for property in ("PrivateNetwork", "PrivateIPC", "RestrictAddressFamilies"):
+            self.assertEqual(sum(arg.startswith(f"--property={property}=") for arg in args), 1)
         self.assertTrue(any("169.254.0.0/16" in arg for arg in args))
         with self.assertRaises(ValueError):
             worker.unit_args("--uid=0")

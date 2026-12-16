@@ -2,8 +2,8 @@
 
 This is distinct from the existing fixed-hostname bridge. It is not VM pairing,
 a public shell, a persistent terminal, a Pro rollout, or a full deployment
-service. A command runs without a TTY, within one systemd cgroup, for up to 90
-seconds; it cannot leave a managed service running after the command completes.
+service. A command runs offline, without a TTY, within one systemd cgroup, for
+up to 90 seconds; it cannot leave a managed service running after it completes.
 
 ## Enablement gates (review before deployment)
 
@@ -25,11 +25,14 @@ seconds; it cannot leave a managed service running after the command completes.
   The root poller only performs polling and starts fixed, isolated transient
   units; it never runs the job as root or passes its credential to the child.
 - Validate on the actual VM **before enabling**: the transient runner is
-  non-root, metadata traffic is blocked by the cgroup filter, it cannot access
+  non-root, it cannot create IPv4, IPv6, or Unix sockets, it cannot access
   credential files or host management sockets, and cannot reach any sensitive
   local/private Pro service. Do not enable on a host where any of these checks
   fail. VM-local validation is necessary before relying on host sandboxing on
-  a shared physical VM. The command profile permits ordinary internet traffic.
+  a shared physical VM. The poller keeps its network connection, but each job
+  gets a private network namespace and cannot open sockets. It cannot reach
+  GitHub, cloud metadata, or host-local Pro services. Do not remove these
+  restrictions to enable GitHub; design a separately reviewed outbound path.
 - Do not scale multiple web dynos for this in-memory pilot. A web restart can
   lose a pending job or its receipt. A root-only VM tombstone preserves
   duplicate suppression for a reused request ID even after restarts. Retain
@@ -41,12 +44,15 @@ seconds; it cannot leave a managed service running after the command completes.
 1. Confirm anonymous VM polling is rejected and the old hostname token cannot
    authorize it. Confirm a different OAuth owner cannot submit or view output.
 2. Keep the existing hostname job and verify it independently.
-3. Refresh Dot's Dev tools, then run one benign command with a fresh UUID,
+3. Confirm socket creation fails inside the actual transient service, not just
+   in a unit test. For a test with Python available, try creating an IPv4,
+   IPv6, and Unix socket without connecting to any address; all must fail.
+4. Refresh Dot's Dev tools, then run one benign command with a fresh UUID,
    such as `hostname; id -u; printf 'stderr check\\n' >&2`. Poll the
    returned ID and verify hostname, nonzero UID, stdout, stderr, and exit 0.
-4. Verify a nonzero shell exit receipt and a duplicate request ID that does
+5. Verify a nonzero shell exit receipt and a duplicate request ID that does
    not start the command twice. Do not run these commands against Pro.
-5. Roll back by disabling `NYX_DOT_DEV_SHELL_ENABLED` and stopping the new
+6. Roll back by disabling `NYX_DOT_DEV_SHELL_ENABLED` and stopping the new
    poller. Do not stop or change the separate hostname service.
 
 The job tool only accepts explicitly requested commands. Treat shell output
