@@ -1,3 +1,4 @@
+import { DotHostnameBridge } from './dot-hostname-bridge';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { NyxCommandExecutor } from '../nyx/command-executor.service';
@@ -76,6 +77,7 @@ export class McpService {
     private readonly maintenance: RuntimeMaintenanceService,
     private readonly ownerLink: PrivateLegacyOwnerLinkService,
     private readonly privateBroker: PrivateLegacyBrokerClient,
+    private readonly dotHostname: DotHostnameBridge,
   ) {
     const handler = createMcpHandler(() => this.buildServer());
     this.nodeHandler = toNodeHandler(handler, {
@@ -106,6 +108,28 @@ export class McpService {
       version: '0.8.2',
       icons: CONNECTIONS_PANEL_BRAND_ORIGIN ? [{src:CONNECTIONS_PANEL_BRAND_ORIGIN+'/branding/icon.png',mimeType:'image/png',sizes:['96x96']}] : [],
     });
+
+    if (this.dotHostname?.enabled()) {
+      const requireDotOwner = () => {
+        if (!this.dotHostname.acceptsOwner(this.connectorOwner())) throw new Error('DOT_OWNER_REQUIRED');
+      };
+      server.registerTool('nyx_dot_hostname_run', {
+        description: 'Queue a fixed hostname check on dot-assystant. Returns a job ID.',
+        inputSchema: z.object({}).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      }, async () => this.safeTool(() => {
+        requireDotOwner();
+        return this.dotHostname.run();
+      }));
+      server.registerTool('nyx_dot_hostname_status', {
+        description: 'Read the authenticated Dot VM hostname receipt by job ID.',
+        inputSchema: z.object({ id: z.uuid() }).strict(),
+        annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      }, async ({ id }) => this.safeTool(() => {
+        requireDotOwner();
+        return this.dotHostname.status(id);
+      }));
+    }
 
     // Minimal read-only MCP Apps delivery probe. If this static resource does
     // not render in ChatGPT while the tool responds, the failure is in host

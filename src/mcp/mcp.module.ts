@@ -1,3 +1,4 @@
+import { DotHostnameBridge, DotHostnameController } from './dot-hostname-bridge';
 import { ConnectorsModule } from '../connectors/connectors.module';
 import { NyxModule } from '../nyx/nyx.module';
 import { Module } from '@nestjs/common';
@@ -10,7 +11,7 @@ import { RuntimeMaintenanceService } from './runtime-maintenance.service';
 
 @Module({
   imports: [StorageModule, InitModule, NyxModule, ConnectorsModule],
-  controllers: [McpController],
-  providers: [McpAuthService, McpService, RuntimeMaintenanceService],
+  controllers: [McpController, DotHostnameController],
+  providers: [DotHostnameBridge, McpAuthService, McpService, RuntimeMaintenanceService],
 })
 export class McpModule {}
