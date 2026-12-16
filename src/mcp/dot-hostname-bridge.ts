@@ -1,6 +1,7 @@
 import { Body, Controller, Headers, HttpCode, Injectable, NotFoundException, Post, UnauthorizedException } from '@nestjs/common';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { Public } from '../common/public.decorator';
 
 const ttl = 120_000;
 const receiptSchema = z.object({
@@ -61,6 +62,7 @@ export class DotHostnameBridge {
 }
 
 @Controller('dot-worker')
+@Public()
 export class DotHostnameController {
   constructor(private readonly bridge: DotHostnameBridge) {}
 
