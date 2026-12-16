@@ -1,3 +1,4 @@
+import { DotDevShell, DotDevShellController } from './dot-dev-shell';
 import { DotHostnameBridge, DotHostnameController } from './dot-hostname-bridge';
 import { ConnectorsModule } from '../connectors/connectors.module';
 import { NyxModule } from '../nyx/nyx.module';
@@ -11,7 +12,7 @@ import { RuntimeMaintenanceService } from './runtime-maintenance.service';
 
 @Module({
   imports: [StorageModule, InitModule, NyxModule, ConnectorsModule],
-  controllers: [McpController, DotHostnameController],
-  providers: [DotHostnameBridge, McpAuthService, McpService, RuntimeMaintenanceService],
+  controllers: [McpController, DotHostnameController, DotDevShellController],
+  providers: [DotHostnameBridge, DotDevShell, McpAuthService, McpService, RuntimeMaintenanceService],
 })
 export class McpModule {}

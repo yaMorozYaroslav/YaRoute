@@ -1,0 +1,21 @@
+[Unit]
+Description=NestNyx owner-only Dev shell poller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/nyx-dot/dot_dev_shell.py
+LoadCredential=worker-token:/etc/nyx-dot/dev-shell-token
+StateDirectory=nyx-dev-shell-broker
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
