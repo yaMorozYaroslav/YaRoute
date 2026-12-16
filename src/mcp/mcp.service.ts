@@ -1,3 +1,4 @@
+import { DotDevShell, shellInput } from './dot-dev-shell';
 import { DotHostnameBridge } from './dot-hostname-bridge';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -78,6 +79,7 @@ export class McpService {
     private readonly ownerLink: PrivateLegacyOwnerLinkService,
     private readonly privateBroker: PrivateLegacyBrokerClient,
     private readonly dotHostname: DotHostnameBridge,
+    private readonly dotDevShell?: DotDevShell,
   ) {
     const handler = createMcpHandler(() => this.buildServer());
     this.nodeHandler = toNodeHandler(handler, {
@@ -108,6 +110,20 @@ export class McpService {
       version: '0.8.2',
       icons: CONNECTIONS_PANEL_BRAND_ORIGIN ? [{src:CONNECTIONS_PANEL_BRAND_ORIGIN+'/branding/icon.png',mimeType:'image/png',sizes:['96x96']}] : [],
     });
+
+    const dotDevShell = this.dotDevShell;
+    if (dotDevShell?.enabled()) {
+      server.registerTool('nyx_dot_dev_shell_run', {
+        description: 'Queue an explicitly requested Linux shell command on the private owner Dev VM. Returns a job ID; always check status before any retry.',
+        inputSchema: shellInput,
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      }, async args => this.safeTool(() => dotDevShell.submit(this.connectorOwner(), args)));
+      server.registerTool('nyx_dot_dev_shell_status', {
+        description: 'Read the private Dev shell result with stdout, stderr, exit code, and truncation flag.',
+        inputSchema: z.object({ id: z.uuid() }).strict(),
+        annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      }, async ({ id }) => this.safeTool(() => dotDevShell.status(this.connectorOwner(), id)));
+    }
 
     if (this.dotHostname?.enabled()) {
       const requireDotOwner = () => {
