@@ -30,8 +30,11 @@ up to 90 seconds; it cannot leave a managed service running after it completes.
   local/private Pro service. Do not enable on a host where any of these checks
   fail. VM-local validation is necessary before relying on host sandboxing on
   a shared physical VM. The poller keeps its network connection, but each job
-  gets a private network namespace and cannot open sockets. It cannot reach
-  GitHub, cloud metadata, or host-local Pro services. Do not remove these
+  gets a private network namespace and cannot open sockets. The native-architecture
+  seccomp filter blocks socket creation, socket pairs, and io_uring. Use this
+  filter rather than `RestrictAddressFamilies=none`, which systemd 255 rejects
+  for transient services. Jobs cannot reach GitHub, cloud metadata, or host-local
+  Pro services. Do not remove these
   restrictions to enable GitHub; design a separately reviewed outbound path.
 - Do not scale multiple web dynos for this in-memory pilot. A web restart can
   lose a pending job or its receipt. A root-only VM tombstone preserves
@@ -46,7 +49,8 @@ up to 90 seconds; it cannot leave a managed service running after it completes.
 2. Keep the existing hostname job and verify it independently.
 3. Confirm socket creation fails inside the actual transient service, not just
    in a unit test. For a test with Python available, try creating an IPv4,
-   IPv6, and Unix socket without connecting to any address; all must fail.
+   IPv6, and Unix socket, and a Unix socket pair, without connecting to any
+   address; all must fail with a permission error.
 4. Refresh Dot's Dev tools, then run one benign command with a fresh UUID,
    such as `hostname; id -u; printf 'stderr check\\n' >&2`. Poll the
    returned ID and verify hostname, nonzero UID, stdout, stderr, and exit 0.

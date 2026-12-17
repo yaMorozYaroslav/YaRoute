@@ -56,7 +56,10 @@ def unit_args(job_id):
         "--property=ProtectProc=invisible", "--property=ProtectKernelTunables=yes",
         "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
         "--property=RestrictNamespaces=yes", "--property=RestrictSUIDSGID=yes",
-        "--property=RestrictAddressFamilies=none",
+        # The transient D-Bus API in systemd 255 rejects the unit-file literal "none".
+        "--property=SystemCallArchitectures=native",
+        "--property=SystemCallErrorNumber=EPERM",
+        "--property=SystemCallFilter=~socket socketpair io_uring_setup io_uring_enter io_uring_register",
         "--property=IPAddressDeny=169.254.0.0/16 fd20:ce::254/128 fe80::/10",
         "--property=InaccessiblePaths=-/etc/nyx-dot -/run/credentials -/var/lib/google -/var/lib/cloud",
         f"--property=ReadWritePaths={HOME}",

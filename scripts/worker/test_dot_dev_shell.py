@@ -17,8 +17,15 @@ class DevShellTest(unittest.TestCase):
         self.assertIn("--property=ProtectHome=yes", args)
         self.assertIn("--property=PrivateNetwork=yes", args)
         self.assertIn("--property=PrivateIPC=yes", args)
-        self.assertIn("--property=RestrictAddressFamilies=none", args)
-        for property in ("PrivateNetwork", "PrivateIPC", "RestrictAddressFamilies"):
+        self.assertIn("--property=SystemCallArchitectures=native", args)
+        self.assertIn("--property=SystemCallErrorNumber=EPERM", args)
+        self.assertIn(
+            "--property=SystemCallFilter=~socket socketpair io_uring_setup io_uring_enter io_uring_register",
+            args,
+        )
+        self.assertNotIn("--property=RestrictAddressFamilies=none", args)
+        for property in ("PrivateNetwork", "PrivateIPC", "SystemCallArchitectures",
+                         "SystemCallErrorNumber", "SystemCallFilter"):
             self.assertEqual(sum(arg.startswith(f"--property={property}=") for arg in args), 1)
         self.assertTrue(any("169.254.0.0/16" in arg for arg in args))
         with self.assertRaises(ValueError):
