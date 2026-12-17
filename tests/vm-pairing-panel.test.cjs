@@ -10,6 +10,7 @@ const state = (status, id='8414f4f3-a96c-4979-aa01-913b1ccbbd5d') =>
 function harness(initial,storage=new Map()){
  const nodes = new Map(), calls=[], responses=[];
  const document={getElementById(id){
+  if(!id.startsWith('nyx-vm-'))return nodes.get(id)??null;
   if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:'',handlers:{},
     addEventListener(name,fn){this.handlers[name]=fn;}});
   return nodes.get(id);
@@ -28,7 +29,7 @@ function harness(initial,storage=new Map()){
  const node=k=>document.getElementById('nyx-vm-'+k);
  const fire=(k,e='click')=>node(k).handlers[e]({preventDefault(){}});
  responses.push(initial);
- return {node,fire,calls,responses,window,open:()=>{node('pairing').open=true;return fire('pairing','toggle');}};
+ return {node,fire,calls,responses,window,nodes,open:()=>{node('pairing').open=true;return fire('pairing','toggle');}};
 }
 
 test('preview is opt-in, rendered only on the designated Dev app, on both launchers',()=>{
@@ -193,4 +194,18 @@ test('indeterminate and foreign result cannot be rerun or exposed by the control
  assert.match(h.node('diagnostic-status').textContent,/not automatically repeated/);
  await h.fire('diagnostic-run');
  assert.equal(h.calls.filter(c=>c.name==='nyx_vm_hostname_request').length,1);
+});
+
+test('GitHub navigation in VM access options opens the existing panel without a job',()=>{
+ const h=harness({status:'not_paired'});
+ h.fire('github-connections');
+ assert.match(h.node('git-navigation').textContent,/Open the Connections panel/);
+ assert.equal(h.calls.length,0);
+ const github={open:false,querySelector(selector){assert.equal(selector,'summary');return {focus(){github.focused=true;}};}};
+ h.nodes.set('nyx-github-group',github);
+ h.fire('github-connections');
+ assert.equal(github.open,true);
+ assert.equal(github.focused,true);
+ assert.equal(h.calls.length,0);
+ assert.match(require('../dist/connectors/vm-pairing-panel.js').VM_PAIRING_PANEL_HTML,/Temporary admin SSH/);
 });
