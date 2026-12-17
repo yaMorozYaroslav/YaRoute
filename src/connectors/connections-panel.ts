@@ -803,6 +803,10 @@ function renderTenant(connections){
       parts.pop();folder.value=parts.join('/');await browse();
     }));
     box.append(navigation);
+    const can=(cap)=>provider==='mega' && megaMutationEnabled &&
+      (item.capabilities||[]).includes(cap) &&
+      (item.providerCapabilities||[]).includes(cap) &&
+      (activeRoot?.capabilities||[]).includes(cap);
     const browse=async()=>{
       const rootId=root.value.trim();
       if(!rootId || !(item.resources||[]).some(r=>r.kind===kind&&r.id===rootId))
@@ -816,10 +820,6 @@ function renderTenant(connections){
       filePanel.replaceChildren(el('p','/'+relativeFolder+' — '+data.items.length+' items'+
         (data.truncated?' (additional items hidden)':'')));
       const list=el('ul');
-      const can=(cap)=>provider==='mega' && megaMutationEnabled &&
-        (item.capabilities||[]).includes(cap) &&
-        (item.providerCapabilities||[]).includes(cap) &&
-        (activeRoot?.capabilities||[]).includes(cap);
       for(const entry of data.items.slice(0,100)){
         if(!entry||typeof entry.path!=='string')continue;
         const fullPath=[relativeFolder,entry.path].filter(Boolean).join('/');
@@ -952,7 +952,7 @@ async function refreshTenantStorage(){
    document.getElementById('nyx-'+name+'-count').textContent='Unavailable';
    document.getElementById('tenant-'+name+'-create').hidden=true;
    document.getElementById('tenant-'+name+'-list').replaceChildren(
-     el('p','Independent multi-user onboarding is not enabled on this deployment.'));
+     el('p','Could not load connections in this panel. That does not mean they are disconnected. Reopen this panel to retry.'));
   }
  }
 }
