@@ -18,12 +18,14 @@ import { GithubReadonlyConnector } from './github-readonly';
 import { GithubWriteConnector } from './github-writes';
 import { HerokuBrokerClient } from './heroku-broker.client';
 import { GithubOAuthController } from './github-oauth.controller';
+import { VmPairingsController } from './vm-pairings.controller';
+import { VmPairingsService } from './vm-pairings.service';
 
 @Module({
   imports:[StorageModule],
-  controllers:[GithubOAuthController,GoogleOAuthController,MegaEnrollmentController,RcloneUploadController,PrivateLegacyOwnerLinkController,PrivateLegacyBrokerController],
+  controllers:[VmPairingsController,GithubOAuthController,GoogleOAuthController,MegaEnrollmentController,RcloneUploadController,PrivateLegacyOwnerLinkController,PrivateLegacyBrokerController],
   providers:[
-    ConnectorsService, GithubAppService, HerokuBrokerClient, PrivateLegacyBrokerService, PrivateLegacyBrokerClient, TenantRcloneService, TenantRcloneUploadService, TenantGoogleOAuthService, TenantMegaEnrollmentService, PrivateLegacyOwnerLinkService,
+    VmPairingsService, ConnectorsService, GithubAppService, HerokuBrokerClient, PrivateLegacyBrokerService, PrivateLegacyBrokerClient, TenantRcloneService, TenantRcloneUploadService, TenantGoogleOAuthService, TenantMegaEnrollmentService, PrivateLegacyOwnerLinkService,
     {provide: GithubReadonlyConnector,
       useFactory:(connections:ConnectorsService,credentials:GithubAppService)=>
         new GithubReadonlyConnector(connections.registryPolicy(),credentials),
@@ -34,6 +36,6 @@ import { GithubOAuthController } from './github-oauth.controller';
         new GithubWriteConnector(connections.registryPolicy(),credentials),
       inject:[ConnectorsService,GithubAppService]},
   ],
-  exports:[HerokuBrokerClient,PrivateLegacyBrokerClient,ConnectorsService,GithubAppService,GithubReadonlyConnector,GithubWriteConnector,TenantRcloneService,TenantRcloneUploadService,TenantGoogleOAuthService,TenantMegaEnrollmentService,PrivateLegacyOwnerLinkService],
+  exports:[VmPairingsService,HerokuBrokerClient,PrivateLegacyBrokerClient,ConnectorsService,GithubAppService,GithubReadonlyConnector,GithubWriteConnector,TenantRcloneService,TenantRcloneUploadService,TenantGoogleOAuthService,TenantMegaEnrollmentService,PrivateLegacyOwnerLinkService],
 })
 export class ConnectorsModule {}

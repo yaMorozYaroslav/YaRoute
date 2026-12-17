@@ -1,3 +1,5 @@
+import { VM_PAIRING_PANEL_HTML, VM_PAIRING_PANEL_SCRIPT, vmPairingPanelEnabled } from './vm-pairing-panel';
+
 /**
  * Self-contained MCP Apps UI. No runtime CDN, direct OAuth credentials, storage
  * APIs, external forms or finance controls. All data/actions go through
@@ -9,8 +11,11 @@ const connectionsIsDev = process.env.NYX_DEPLOYMENT_MODE === 'public' ||
   process.env.NYX_SERVICE_NAME === 'DevProNestNyx' ||
   process.env.NYX_PUBLIC_URL === 'https://dev-nest-nyx-0df80c227630.herokuapp.com';
 const connectionsKind = connectionsIsDev ? 'dev' : 'pro';
-export const CONNECTIONS_PANEL_URI = 'ui://nestnyx/' + connectionsKind + '/connections/v16.html';
-export const CONNECTIONS_HOME_URI = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
+const vmPairingEnabled = vmPairingPanelEnabled();
+const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connections/v16.html';
+const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
+export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v17.html') : legacyConnectionsPanelUri;
+export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v17.html') : legacyConnectionsHomeUri;
 export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyx Dev · Connections' : '🟣 NestNyx Pro · Connections';
 export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyx Dev · Home' : '🏠 NestNyx Pro · Home';
 // Public users connect only their own storage; never show the operator's
@@ -224,6 +229,7 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
 <header><p class="muted">Existing connections grouped by provider. Rclone configuration is not proof of connectivity.</p>
 <div class="warn">GitHub permissions and repository writes require explicit grants. No default-branch writes, workflow dispatch, credential editing, billing or infrastructure actions.</div></header>
 <h2>Existing connections</h2>
+${vmPairingEnabled ? VM_PAIRING_PANEL_HTML : ''}
 <details class="nyx-provider-group" id="nyx-google-group"><summary>🌈 Google Drive <span class="nyx-provider-count" id="nyx-google-count">Loading</span></summary>
 <div class="nyx-provider-list"><div class="row" id="tenant-google-create" hidden><label>Name <input id="tenant-google-name" type="text" maxlength="80" placeholder="My Google Drive"></label><button type="button" id="tenant-google-add">Create Google connection</button></div><div id="tenant-google-list" aria-live="polite"></div><div id="nyx-google-list" ${publicTenantStorage ? 'hidden' : ''} aria-live="polite">Checking configured remotes…</div></div></details>
 <details class="nyx-provider-group" id="nyx-mega-group"><summary>🗄️ MEGA <span class="nyx-provider-count" id="nyx-mega-count">Loading</span></summary>
@@ -1199,6 +1205,7 @@ document.getElementById('new-form').addEventListener('submit',async e=>{
   document.getElementById('new-name').value='';show('Connection created. Authorize before using resources.');
  }catch(e){show(e.message,true);}
 });
+${vmPairingEnabled ? VM_PAIRING_PANEL_SCRIPT : ''}
 ready.then(()=>{
  refreshSessionIdentity().catch(()=>{});
  refresh().catch(e=>show(e.message,true));
@@ -1215,3 +1222,17 @@ ready.then(()=>{
 export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
   .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyx Dev · Home' : 'NestNyx Pro · Home')+'</title>')
   .replace('<span class="muted">Connections</span>', '<span class="muted">Home</span>');
+
+/** Serve optional controls only in the authenticated staging owner's resource. */
+export function ownerConnectionsResources(fullVmPanel: boolean) {
+  const panelHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_PANEL_HTML :
+    CONNECTIONS_PANEL_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+  const homeHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_HOME_HTML :
+    CONNECTIONS_HOME_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+  return {
+    CONNECTIONS_PANEL_URI:fullVmPanel ? CONNECTIONS_PANEL_URI : legacyConnectionsPanelUri,
+    CONNECTIONS_PANEL_HTML:panelHtml,
+    CONNECTIONS_HOME_URI:fullVmPanel ? CONNECTIONS_HOME_URI : legacyConnectionsHomeUri,
+    CONNECTIONS_HOME_HTML:homeHtml,
+  };
+}

@@ -1,0 +1,57 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Pool } from 'pg';
+import { VmPairings } from './vm-pairings';
+import { VmDiagnosticJobs } from './vm-diagnostic-jobs';
+import { VmPairingRetention } from './vm-pairing-retention';
+import { VmStagingAccess } from './vm-staging-access';
+
+@Injectable()
+export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
+  private pool?: Pool;
+  private retention?: VmPairingRetention;
+  private pairings?: VmPairings;
+  private diagnostics?: VmDiagnosticJobs;
+  private access = VmStagingAccess.parse();
+
+  async onModuleInit() {
+    if (process.env.NYX_VM_PAIRING_PREVIEW !== 'true') return;
+    this.access = VmStagingAccess.parse(process.env.NYX_VM_STAGING_OAUTH_OWNERS);
+    // Misconfiguration must not expose the feature or disable unrelated tools.
+    if (!this.access.enabled) return;
+    if (process.env.NYX_DEPLOYMENT_MODE !== 'public' ||
+        process.env.NYX_PUBLIC_CONNECTORS_ENABLED !== 'true' ||
+        process.env.HEROKU_APP_NAME !== 'dev-nest-nyx' || !process.env.DATABASE_URL) {
+      throw new Error('VM_PAIRING_PREVIEW_ISOLATION_REQUIRED');
+    }
+    this.pool = new Pool({connectionString:process.env.DATABASE_URL,max:3});
+    const diagnosticEnabled = process.env.NYX_VM_DIAGNOSTICS_PREVIEW === 'true';
+    const pairings = new VmPairings(this.pool,this.access,diagnosticEnabled);
+    await pairings.initialize();
+    if (diagnosticEnabled) {
+      const diagnostics = new VmDiagnosticJobs(this.pool,this.access);
+      await diagnostics.initialize();
+      this.diagnostics = diagnostics;
+    }
+    await pairings.revokeRemovedStagingOwners();
+    const retention = new VmPairingRetention(this.pool,new Logger(VmPairingRetention.name));
+    await retention.initialize();
+    this.pairings = pairings;
+    this.retention = retention;
+    retention.start();
+  }
+  enabled() { return this.pairings !== undefined; }
+  enabledFor(owner?: string) { return this.enabled() && this.access.permits(owner); }
+  vmPairings() {
+    if (!this.pairings) throw new Error('VM_PAIRING_PREVIEW_UNAVAILABLE');
+    return this.pairings;
+  }
+  diagnosticsEnabled() { return this.diagnostics !== undefined; }
+  vmDiagnostics() {
+    if (!this.diagnostics) throw new Error('VM_DIAGNOSTICS_PREVIEW_UNAVAILABLE');
+    return this.diagnostics;
+  }
+  async onModuleDestroy() {
+    await this.retention?.stop();
+    await this.pool?.end();
+  }
+}

@@ -17,6 +17,7 @@ import type { SourceReceipt, KeyDisposition } from '../nyx/yaro-key-fin-upd';
 import { RuntimeMaintenanceService } from './runtime-maintenance.service';
 import { composeRuntimeHealthReport, fetchPublicGitHubEvidence } from './runtime-health-report';
 import { Injectable, Logger } from '@nestjs/common';
+import { VmPairingsService } from '../connectors/vm-pairings.service';
 import type { Request, Response } from 'express';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
@@ -40,7 +41,7 @@ import { SafeGithubCli, publicGithubCliReadiness } from '../connectors/github-cl
 import { HerokuBrokerClient } from '../connectors/heroku-broker.client';
 import { herokuReadAuthorization } from '../connectors/heroku-read-policy';
 import { GithubAppService, githubInstallationUrl } from '../connectors/github-app.service';
-import { CONNECTIONS_PANEL_URI, CONNECTIONS_PANEL_HTML, CONNECTIONS_HOME_URI, CONNECTIONS_HOME_HTML, CONNECTIONS_PANEL_LABEL, CONNECTIONS_HOME_LABEL, CONNECTIONS_PANEL_BRAND_ORIGIN } from '../connectors/connections-panel';
+import { ownerConnectionsResources, CONNECTIONS_PANEL_LABEL, CONNECTIONS_HOME_LABEL, CONNECTIONS_PANEL_BRAND_ORIGIN } from '../connectors/connections-panel';
 import type { ConnectorCapability, ConnectorResourceRule } from '../connectors/connector-registry';
 import { ACCOUNT_VIEW_URI, ACCOUNT_VIEW_HTML, signStorageView, verifyStorageView } from '../connectors/multi-account-view';
 import { compatibilityResourceUri } from './mcp-ui-version';
@@ -80,6 +81,7 @@ export class McpService {
     private readonly privateBroker: PrivateLegacyBrokerClient,
     private readonly dotHostname: DotHostnameBridge,
     private readonly dotDevShell?: DotDevShell,
+    private readonly vmPairingsService?: VmPairingsService,
   ) {
     const handler = createMcpHandler(() => this.buildServer());
     this.nodeHandler = toNodeHandler(handler, {
@@ -110,6 +112,46 @@ export class McpService {
       version: '0.8.2',
       icons: CONNECTIONS_PANEL_BRAND_ORIGIN ? [{src:CONNECTIONS_PANEL_BRAND_ORIGIN+'/branding/icon.png',mimeType:'image/png',sizes:['96x96']}] : [],
     });
+
+    const vmPairings = this.vmPairingsService;
+    const stagingOwner = vmPairings?.enabledFor(this.ownerContext.getStore()) === true;
+    const {CONNECTIONS_PANEL_URI,CONNECTIONS_PANEL_HTML,CONNECTIONS_HOME_URI,CONNECTIONS_HOME_HTML} =
+      ownerConnectionsResources(stagingOwner);
+    if (vmPairings && stagingOwner) {
+      server.registerTool('nyx_vm_pairing_begin', {
+        description: 'Optional Connect VM preview: start a pairing for your own machine. Only send the generated SHA-256 proof digest, not a credential. Does not allow commands.',
+        _meta: {ui:{visibility:['app']}},
+        inputSchema: z.object({label:z.string().trim().min(1).max(64),enrollmentDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),
+        annotations: { readOnlyHint:false, destructiveHint:false },
+      }, async ({label,enrollmentDigest}) => this.safeTool(() => vmPairings.vmPairings().begin(this.connectorOwner(),label,enrollmentDigest)));
+      server.registerTool('nyx_vm_pairing_status', {
+        description: 'Read this account’s optional paired VM status. This preview does not grant shell access.',
+        annotations: { readOnlyHint:true },
+      }, async () => this.safeTool(() => vmPairings.vmPairings().status(this.connectorOwner())));
+      server.registerTool('nyx_vm_pairing_revoke', {
+        description: 'Revoke the specified current VM pairing for this authenticated account. A stale ID will not revoke a replacement.',
+        _meta: {ui:{visibility:['app']}},
+        inputSchema: z.object({expectedPairingId:z.uuid()}).strict(),
+        annotations: { readOnlyHint:false, destructiveHint:true },
+      }, async ({expectedPairingId}) => this.safeTool(() => vmPairings.vmPairings().revoke(this.connectorOwner(),expectedPairingId)));
+    }
+
+    if (stagingOwner && vmPairings?.diagnosticsEnabled()) {
+      server.registerTool('nyx_vm_hostname_request', {
+        description: 'Queue an explicit, fixed hostname diagnostic on your ready paired VM. No Bash or command arguments. Keep the same request ID on a retry.',
+        inputSchema: z.object({requestId:z.uuid(),expectedPairingId:z.uuid().optional()}).strict(),
+        annotations: { readOnlyHint:false, destructiveHint:false, openWorldHint:false },
+      }, async ({requestId,expectedPairingId}) => this.safeTool(async () =>
+        (await vmPairings.vmDiagnostics().enqueue(this.connectorOwner(),requestId,expectedPairingId)) ??
+        {id:requestId,status:'unavailable'}));
+      server.registerTool('nyx_vm_hostname_status', {
+        description: 'Read the fixed hostname diagnostic receipt for your own paired VM.',
+        inputSchema: z.object({id:z.uuid()}).strict(),
+        annotations: { readOnlyHint:true, destructiveHint:false, openWorldHint:false },
+      }, async ({id}) => this.safeTool(async () =>
+        (await vmPairings.vmDiagnostics().status(this.connectorOwner(),id)) ??
+        {id,status:'unavailable'}));
+    }
 
     const dotDevShell = this.dotDevShell;
     if (dotDevShell?.enabled()) {
@@ -350,7 +392,7 @@ export class McpService {
     // after deployment. Keep v10-v12 URIs fetchable so ChatGPT doesn't display
     // "App unavailable" when it has cached an old Connections/Home template.
     // Each alias serves the current UI, with the requested URI in the response.
-    for (const version of [10,11,12,13,14,15]) {
+    const registerConnectionsCompatibility = (version:number) => {
       for (const item of [
         {label:CONNECTIONS_PANEL_LABEL,uri:CONNECTIONS_PANEL_URI,html:CONNECTIONS_PANEL_HTML},
         {label:CONNECTIONS_HOME_LABEL,uri:CONNECTIONS_HOME_URI,html:CONNECTIONS_HOME_HTML},
@@ -371,7 +413,11 @@ export class McpService {
           }]}),
         );
       }
+    };
+    for (const version of [10,11,12,13,14,15]) {
+      registerConnectionsCompatibility(version);
     }
+    if (CONNECTIONS_PANEL_URI.endsWith('/v17.html')) registerConnectionsCompatibility(16);
 
     // MCP Apps connection manager. It is an authenticated UI resource, NOT an
     // alternate backend API or a way to bypass per-user MCP authorization.
