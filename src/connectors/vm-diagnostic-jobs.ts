@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isVmPairingId } from './vm-pairings';
+import { VmStagingAccess } from './vm-staging-access';
 
 const JOBS = 'nyx_vm_diagnostic_jobs_v1';
 const PAIRS = 'nyx_vm_pairings_v1';
@@ -15,7 +16,7 @@ interface JobDb {
  * text and must be reached only through the gated diagnostic interfaces.
  */
 export class VmDiagnosticJobs {
-  constructor(private readonly db: JobDb) {}
+  constructor(private readonly db: JobDb, private readonly access: VmStagingAccess) {}
 
   async initialize() {
     await this.db.query(`CREATE TABLE IF NOT EXISTS ${JOBS} (
@@ -36,18 +37,17 @@ export class VmDiagnosticJobs {
   private digest(secret: string) {
     return /^[a-f0-9]{64}$/.test(secret) ? createHash('sha256').update(secret,'ascii').digest('hex') : undefined;
   }
-  private owner(owner: string) {
-    if (!/^oauth:[^\s]{1,512}$/.test(owner)) throw new Error('VM_PAIRING_OWNER_REQUIRED');
-  }
   private view(row?: Job) {
     if (!row) return null;
     return {id:row.id,operation:row.operation,status:row.status,...(row.status === 'complete' ?
       {stdout:row.stdout,stderr:row.stderr,exitCode:row.exit_code} : {})};
   }
 
-  async enqueue(owner: string,id: string) {
-    this.owner(owner);
-    if (!isVmPairingId(id)) throw new Error('VM_JOB_INPUT_INVALID');
+  async enqueue(owner: string,id: string,expectedPairingId?: string) {
+    this.access.require(owner);
+    if (!isVmPairingId(id) || (expectedPairingId !== undefined && !isVmPairingId(expectedPairingId))) {
+      throw new Error('VM_JOB_INPUT_INVALID');
+    }
     // Expired claims are terminal, never offered to another worker.
     await this.db.query(`UPDATE ${JOBS} SET status='indeterminate'
       WHERE owner_id=$1 AND status IN ('pending','running') AND expires_at<=now()`,[owner]);
@@ -55,7 +55,7 @@ export class VmDiagnosticJobs {
     // concurrent submitters' statement snapshots were taken before the lock.
     await this.db.query(`WITH paired AS MATERIALIZED (
         SELECT id FROM ${PAIRS} WHERE owner_id=$1 AND phase='ready'
-          AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
+          AND ($3::uuid IS NULL OR id=$3::uuid) AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
       ), expired_output AS (
         UPDATE ${JOBS} SET stdout=NULL,stderr=NULL,exit_code=NULL WHERE owner_id=$1
           AND pairing_id=(SELECT id FROM paired) AND retain_until<=now()
@@ -71,17 +71,18 @@ export class VmDiagnosticJobs {
           AND j.retain_until>now()) < 16
         AND NOT EXISTS (SELECT 1 FROM ${JOBS} j WHERE j.owner_id=$1 AND j.pairing_id=paired.id
           AND j.status IN ('pending','running') AND j.expires_at>now())
-      ON CONFLICT DO NOTHING`,[owner,id]);
-    return this.status(owner,id);
+      ON CONFLICT DO NOTHING`,[owner,id,expectedPairingId ?? null]);
+    return this.status(owner,id,expectedPairingId);
   }
 
-  async status(owner: string,id: string) {
-    this.owner(owner);
+  async status(owner: string,id: string,expectedPairingId?: string) {
+    this.access.require(owner);
     if (!isVmPairingId(id)) return null;
     const result = await this.db.query(`SELECT j.id,j.operation,j.stdout,j.stderr,j.exit_code,CASE
       WHEN j.status<>'complete' AND j.expires_at<=now() THEN 'indeterminate' ELSE j.status END AS status
       FROM ${JOBS} j JOIN ${PAIRS} p ON p.owner_id=j.owner_id AND p.id=j.pairing_id
-      WHERE j.owner_id=$1 AND j.id=$2 AND p.phase IN ('ready','enrolled') AND j.retain_until>now()`,[owner,id]);
+      WHERE j.owner_id=$1 AND j.id=$2 AND ($3::uuid IS NULL OR p.id=$3::uuid)
+      AND p.phase IN ('ready','enrolled') AND j.retain_until>now()`,[owner,id,expectedPairingId ?? null]);
     return this.view(result.rows[0]);
   }
 
@@ -91,10 +92,10 @@ export class VmDiagnosticJobs {
 
   async claimAuthorized(pairing: string,secret: string): Promise<{job:{id:string;operation:'hostname'} | null} | null> {
     const digest = this.digest(secret);
-    if (!isVmPairingId(pairing) || !digest) return null;
+    if (!this.access.enabled || !isVmPairingId(pairing) || !digest) return null;
     const result = await this.db.query(`WITH paired AS MATERIALIZED (
       SELECT owner_id,id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND phase='ready'
-        AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
+        AND owner_id=ANY($3::text[]) AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
     ), picked AS (
       SELECT j.owner_id,j.pairing_id,j.id FROM ${JOBS} j
         JOIN paired p ON p.owner_id=j.owner_id AND p.id=j.pairing_id
@@ -107,7 +108,7 @@ export class VmDiagnosticJobs {
           AND j.id=p.id AND j.status='pending'
         RETURNING j.id,j.operation
     )
-    SELECT claimed.id,claimed.operation FROM paired LEFT JOIN claimed ON true`,[pairing,digest]);
+    SELECT claimed.id,claimed.operation FROM paired LEFT JOIN claimed ON true`,[pairing,digest,this.access.sqlOwnerKeys()]);
     const row = result.rows[0];
     if (!row) return null;
     return { job: row.id ? {id:row.id,operation:row.operation} : null };
@@ -115,19 +116,19 @@ export class VmDiagnosticJobs {
 
   async complete(pairing: string,secret: string,id: string,receipt: {stdout:string;stderr:string;exitCode:number}) {
     const digest = this.digest(secret);
-    if (!isVmPairingId(pairing) || !isVmPairingId(id) || !digest ||
+    if (!this.access.enabled || !isVmPairingId(pairing) || !isVmPairingId(id) || !digest ||
         typeof receipt.stdout !== 'string' || typeof receipt.stderr !== 'string' ||
         /\0/.test(receipt.stdout) || /\0/.test(receipt.stderr) ||
         Buffer.byteLength(receipt.stdout)>8192 || Buffer.byteLength(receipt.stderr)>8192 ||
         !Number.isInteger(receipt.exitCode) || receipt.exitCode<0 || receipt.exitCode>255) return false;
     const result = await this.db.query(`WITH paired AS MATERIALIZED (
       SELECT id,owner_id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2
-        AND phase IN ('ready','enrolled') FOR UPDATE
+        AND phase IN ('ready','enrolled') AND owner_id=ANY($7::text[]) FOR UPDATE
     ) UPDATE ${JOBS} j SET status='complete',stdout=$4,stderr=$5,exit_code=$6
       FROM paired p WHERE j.owner_id=p.owner_id AND j.pairing_id=p.id AND j.id=$3 AND j.retain_until>now()
       AND ((j.status='running' AND j.expires_at>now()) OR
       (j.status='complete' AND j.stdout=$4 AND j.stderr=$5 AND j.exit_code=$6))
-      RETURNING j.id`,[pairing,digest,id,receipt.stdout,receipt.stderr,receipt.exitCode]);
+      RETURNING j.id`,[pairing,digest,id,receipt.stdout,receipt.stderr,receipt.exitCode,this.access.sqlOwnerKeys()]);
     return result.rows.length === 1;
   }
 }

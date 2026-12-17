@@ -6,11 +6,10 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const jwt = require('jsonwebtoken');
 const { VmPairings } = require('../dist/connectors/vm-pairings');
+const { VmStagingAccess } = require('../dist/connectors/vm-staging-access');
 const { VmPairingsService } = require('../dist/connectors/vm-pairings.service');
 const { VmPairingsController } = require('../dist/connectors/vm-pairings.controller');
 const { VmDiagnosticJobs } = require('../dist/connectors/vm-diagnostic-jobs');
-const { McpService } = require('../dist/mcp/mcp.service');
-const { McpController } = require('../dist/mcp/mcp.controller');
 const { McpAuthService } = require('../dist/mcp/mcp-auth.service');
 
 const sha = value=>createHash('sha256').update(value).digest('hex');
@@ -20,6 +19,7 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
   const keys = generateKeyPairSync('rsa',{modulusLength:2048});
   const env = {
     NYX_DEPLOYMENT_MODE:'public', NYX_PUBLIC_CONNECTORS_ENABLED:'true',
+    NYX_VM_PAIRING_PREVIEW:'true', HEROKU_APP_NAME:'dev-nest-nyx', DATABASE_URL:'postgres://unit-test.invalid/unused',
     NYX_PUBLIC_URL:'https://staging.example.test',
     NYX_OAUTH_ISSUER:'https://issuer.example.test/',
     NYX_OAUTH_AUDIENCE:'https://staging.example.test/mcp',
@@ -27,23 +27,31 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
   };
   const old = Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
   Object.assign(process.env,env);
+  const { McpService } = require('../dist/mcp/mcp.service');
+  const { McpController } = require('../dist/mcp/mcp.controller');
   const auth = new McpAuthService();
   auth.client = {getSigningKey:(_kid,cb)=>cb(null,{getPublicKey:()=>keys.publicKey})};
   const oauth = subject=>jwt.sign({sub:subject,scope:'nyx.read nyx.write'},keys.privateKey,
     {algorithm:'RS256',issuer:env.NYX_OAUTH_ISSUER,audience:env.NYX_OAUTH_AUDIENCE,expiresIn:600,keyid:'test'});
-  const alice = oauth('google-oauth2|100000000000000000001');
-  const bob = oauth('google-oauth2|100000000000000000002');
+  const subjects = ['google-oauth2|100000000000000000001','google-oauth2|100000000000000000002','google-oauth2|100000000000000000003'];
+  const [alice,bob,third] = subjects.map(oauth);
+  const [ownerA,ownerB,ownerC] = subjects.map(subject=>'oauth:'+subject);
   const postgres = new PGlite();
-  const pairs = new VmPairings(postgres,true);
-  const jobs = new VmDiagnosticJobs(postgres);
+  let access = VmStagingAccess.parse(ownerA+','+ownerB);
+  let pairs = new VmPairings(postgres,access,true);
+  let jobs = new VmDiagnosticJobs(postgres,access);
   let on = false;
-  const service = {enabled:()=>true,diagnosticsEnabled:()=>on,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
+  const service = {enabled:()=>access.enabled,enabledFor:owner=>access.permits(owner),
+    diagnosticsEnabled:()=>on,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
   const mcp = new McpService(...Reflect.getMetadata('design:paramtypes',McpService)
     .map(type=>type===VmPairingsService ? service : undefined));
   let app;
   try {
     await pairs.initialize();
     await jobs.initialize();
+    const removedProof=secret();
+    const previouslyAllowed=new VmPairings(postgres,VmStagingAccess.parse(ownerC));
+    const priorPending=await previouslyAllowed.begin(ownerC,'Old registration',sha(removedProof));
     class TestModule {}
     Module({controllers:[McpController,VmPairingsController],providers:[
       {provide:McpAuthService,useValue:auth},{provide:McpService,useValue:mcp},
@@ -79,10 +87,28 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
       assert.deepEqual(optionalTools.find(tool=>tool.name===name)._meta.ui.visibility,['app']);
     }
     assert.ok(!(await names(alice)).includes('nyx_vm_hostname_request'));
+    const thirdNames=await names(third);
+    assert.ok(thirdNames.includes('get_profile'));
+    assert.ok(!thirdNames.some(name=>name.startsWith('nyx_vm_')));
+    for(const name of ['nyx_vm_pairing_begin','nyx_vm_pairing_status','nyx_vm_pairing_revoke']) {
+      const denied=await call(third,name,{});
+      assert.ok(!denied.result || denied.result.isError);
+    }
+    const panel='ui://nestnyx/dev/connections/';
+    const readPanel=async (token,version)=>rpcBody(await rpc(token,'resources/read',{uri:panel+version+'.html'}));
+    assert.match((await readPanel(alice,'v17')).result.contents[0].text,/id="nyx-vm-pairing"/);
+    assert.doesNotMatch((await readPanel(third,'v16')).result.contents[0].text,/id="nyx-vm-pairing"/);
+    assert.ok((await readPanel(third,'v17')).error);
+    assert.equal((await worker(priorPending.id,'enroll',removedProof,{workerCredentialDigest:sha(secret())})).status,401);
     assert.equal((await worker(randomUUID(),'claim',secret())).status,404);
     on=true;
     const now=await names(bob);
     assert.ok(now.includes('nyx_vm_hostname_request'));
+    assert.ok(!(await names(third)).includes('nyx_vm_hostname_request'));
+    for(const [name,args] of [['nyx_vm_hostname_request',{requestId:randomUUID()}],['nyx_vm_hostname_status',{id:randomUUID()}]]) {
+      const denied=await call(third,name,args);
+      assert.ok(!denied.result || denied.result.isError);
+    }
     assert.ok(!now.includes('nyx_dot_dev_shell_run'));
 
     const requestId=randomUUID();
@@ -133,6 +159,27 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
     const replacement=await register(bob);
     assert.deepEqual(await checked(bob,'nyx_vm_pairing_revoke',{expectedPairingId:b.id}),{revoked:false});
     assert.equal((await checked(bob,'nyx_vm_pairing_status')).id,replacement.id);
+    const staleJob=randomUUID();
+    assert.equal((await checked(bob,'nyx_vm_hostname_request',{requestId:staleJob,expectedPairingId:b.id})).status,'unavailable');
+    await claim(replacement,null);
+    assert.equal((await checked(bob,'nyx_vm_hostname_request',{requestId:staleJob,expectedPairingId:replacement.id})).status,'pending');
+    await claim(replacement,{id:staleJob,operation:'hostname'});
+
+    access=VmStagingAccess.parse(ownerA);
+    pairs=new VmPairings(postgres,access,true);
+    jobs=new VmDiagnosticJobs(postgres,access);
+    assert.ok(!(await names(bob)).some(name=>name.startsWith('nyx_vm_')));
+    assert.equal((await worker(replacement.id,'heartbeat',replacement.credential,{offlineSelfTestPassed:true})).status,401);
+    assert.equal((await worker(replacement.id,'claim',replacement.credential)).status,401);
+    assert.equal((await worker(replacement.id,'complete',replacement.credential,{...receipt,id:staleJob})).status,401);
+    assert.equal((await worker(a.id,'heartbeat',a.credential,{offlineSelfTestPassed:true})).status,200);
+
+    await pairs.revokeRemovedStagingOwners();
+    access=VmStagingAccess.parse(ownerA+','+ownerB);
+    pairs=new VmPairings(postgres,access,true);
+    jobs=new VmDiagnosticJobs(postgres,access);
+    assert.equal((await checked(bob,'nyx_vm_pairing_status')).status,'revoked');
+    assert.equal((await worker(replacement.id,'heartbeat',replacement.credential,{offlineSelfTestPassed:true})).status,401);
     // Turning off diagnostics never disables ordinary pairing or opens the worker endpoints.
     on=false;
     assert.equal((await worker(a.id,'claim',a.credential)).status,404);

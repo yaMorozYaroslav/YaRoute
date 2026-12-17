@@ -1222,3 +1222,17 @@ ready.then(()=>{
 export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
   .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyx Dev · Home' : 'NestNyx Pro · Home')+'</title>')
   .replace('<span class="muted">Connections</span>', '<span class="muted">Home</span>');
+
+/** Serve optional controls only in the authenticated staging owner's resource. */
+export function ownerConnectionsResources(fullVmPanel: boolean) {
+  const panelHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_PANEL_HTML :
+    CONNECTIONS_PANEL_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+  const homeHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_HOME_HTML :
+    CONNECTIONS_HOME_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+  return {
+    CONNECTIONS_PANEL_URI:fullVmPanel ? CONNECTIONS_PANEL_URI : legacyConnectionsPanelUri,
+    CONNECTIONS_PANEL_HTML:panelHtml,
+    CONNECTIONS_HOME_URI:fullVmPanel ? CONNECTIONS_HOME_URI : legacyConnectionsHomeUri,
+    CONNECTIONS_HOME_HTML:homeHtml,
+  };
+}

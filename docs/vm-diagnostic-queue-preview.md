@@ -4,17 +4,19 @@ Apply after the optional VM pairing preview. The standalone durable store is
 unregistered until the follow-on staging routes are applied. In that stage
 both `NYX_VM_PAIRING_PREVIEW=true` and `NYX_VM_DIAGNOSTICS_PREVIEW=true` must
 be configured. The pairing service also checks the actual Dev app name, public
-connector mode, and a configured PostgreSQL database. Do not enable either on
+connector mode, and a configured PostgreSQL database and exact staged-account allowlist. Do not enable either on
 Pro or on a public rollout. Running either feature preserves the older
 single-owner pilot unchanged.
 
 ## Staging interfaces
 
-- Signed-in MCP `nyx_vm_hostname_request` takes only `requestId` (UUID);
-  submit only on explicit request. After a transport retry, reuse that ID.
+- Signed-in MCP `nyx_vm_hostname_request` takes a `requestId` (UUID) and may
+  take an `expectedPairingId` (UUID). Panel calls pass the displayed VM ID;
+  a stale ID cannot target its replacement. Submit only on explicit request.
+  After a transport retry, reuse the request ID.
 - Signed-in MCP `nyx_vm_hostname_status` takes only `id`.
-  Both derive the owner from the signed-in OAuth session; the caller cannot
-  supply a VM ID, another owner, or a command.
+  Both derive the owner from the signed-in OAuth session; callers cannot
+  select another account's VM, supply an owner, or submit command text.
 - Worker `POST /vm-pairing-worker/:id/claim`: worker bearer credential and
   empty object body. An authenticated ready worker receives either
   `{ "job": null }` or a job with UUID `id` and fixed `operation: "hostname"`.

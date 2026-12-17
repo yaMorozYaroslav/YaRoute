@@ -23,6 +23,10 @@ STATE = Path("/var/lib/nyx-vm-pairing")
 USER = "nyx-vm-worker"
 WORKDIR = "/var/lib/nyx-vm-worker"
 WORKER_FILE = "/opt/nyx-vm-pairing/vm_pairing_worker.py"
+STATE_SLOTS = Path("/var/lib/nyx-vm-pairing-slots")
+WORK_SLOTS = Path("/var/lib/nyx-vm-worker-slots")
+SLOT = re.compile(r"[a-z][a-z0-9]{0,15}", re.ASCII)
+SELECTED_SLOT = None
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
 SECRET = re.compile(r"[a-f0-9]{64}", re.ASCII)
 
@@ -46,7 +50,72 @@ def validate_id(value):
     return value
 
 
+def configure_slot(slot):
+    # A worker process is tied to one immutable slot, before reading credentials.
+    global STATE, USER, WORKDIR, SELECTED_SLOT
+    if not isinstance(slot, str) or not SLOT.fullmatch(slot):
+        raise WorkerError("Invalid local worker slot; use 1–16 lowercase letters and digits, starting with a letter.")
+    if SELECTED_SLOT is not None and SELECTED_SLOT != slot:
+        raise WorkerError("A worker process cannot change slots.")
+    SELECTED_SLOT = slot
+    STATE = STATE_SLOTS / slot
+    USER = "nyx-vm-s-" + slot
+    WORKDIR = str(WORK_SLOTS / slot)
+
+
+def private_directory(path, owner, mode, group=None):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != owner
+            or stat.S_IMODE(info.st_mode) != mode or (group is not None and info.st_gid != group)):
+        raise WorkerError("Unexpected ownership or permissions on a worker directory.")
+
+
+def worker_identity():
+    ident = pwd.getpwnam(USER)
+    if (ident.pw_uid == 0 or ident.pw_gid == 0 or ident.pw_shell != "/usr/sbin/nologin"
+            or os.getgrouplist(USER, ident.pw_gid) != [ident.pw_gid]
+            or (SELECTED_SLOT and any(entry.pw_name != USER and entry.pw_uid == ident.pw_uid
+                                     for entry in pwd.getpwall()))):
+        raise WorkerError("Dedicated worker account failed verification.")
+    return ident
+
+
+def provision():
+    if SELECTED_SLOT is None:
+        raise WorkerError("Provisioning requires a named --slot.")
+    for parent, mode in ((STATE_SLOTS, 0o700), (WORK_SLOTS, 0o711)):
+        try:
+            parent.mkdir(mode=mode)
+        except FileExistsError:
+            pass
+        else:
+            # Sudo callers may use a restrictive umask; do not make a newly
+            # installed workspace parent unsearchable by its children.
+            parent.chmod(mode, follow_symlinks=False)
+        private_directory(parent, 0, mode, 0)
+    try:
+        pwd.getpwnam(USER)
+    except KeyError:
+        subprocess.run(["/usr/sbin/useradd", "--system", "--user-group",
+                        "--home-dir", WORKDIR, "--no-create-home",
+                        "--shell", "/usr/sbin/nologin", USER],
+                       check=True, env={"PATH": "/usr/sbin:/usr/bin:/bin", "LANG": "C.UTF-8"})
+    ident = worker_identity()
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    private_directory(STATE, 0, 0o700, 0)
+    work = Path(WORKDIR)
+    try:
+        work.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        os.chown(work, ident.pw_uid, ident.pw_gid, follow_symlinks=False)
+    private_directory(work, ident.pw_uid, 0o700, ident.pw_gid)
+
+
 def state_path():
+    if SELECTED_SLOT is not None:
+        private_directory(STATE_SLOTS, os.geteuid(), 0o700)
     info = STATE.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise WorkerError("Pairing state directory must be private and owned by the installer.")
@@ -133,20 +202,19 @@ def heartbeat(pairing, secret, passed):
 
 def run_transient(operation):
     # Neither the broker nor the remote API chooses an executable or arguments.
+    worker_args = [] if SELECTED_SLOT is None else ["--slot", SELECTED_SLOT]
     fixed = {
-        "self-test": ["/usr/bin/python3", "-I", WORKER_FILE, "_offline-self-test"],
+        "self-test": ["/usr/bin/python3", "-I", WORKER_FILE, *worker_args, "_offline-self-test"],
         "hostname": ["/usr/bin/hostname"],
     }
     if operation not in fixed:
         raise WorkerError("Only fixed diagnostics are permitted.")
-    ident = pwd.getpwnam(USER)
-    work = Path(WORKDIR).lstat()
-    if (ident.pw_uid == 0 or ident.pw_shell != "/usr/sbin/nologin"
-            or os.getgrouplist(USER, ident.pw_gid) != [ident.pw_gid]
-            or not stat.S_ISDIR(work.st_mode) or work.st_uid != ident.pw_uid
-            or work.st_gid != ident.pw_gid or stat.S_IMODE(work.st_mode) != 0o700):
-        raise WorkerError("Dedicated worker account or directory failed verification.")
-    unit = f"nyx-paired-diagnostic-{uuid4()}.service"
+    ident = worker_identity()
+    if SELECTED_SLOT is not None:
+        private_directory(WORK_SLOTS, 0, 0o711, 0)
+    private_directory(Path(WORKDIR), ident.pw_uid, 0o700, ident.pw_gid)
+    prefix = "nyx-paired-diagnostic" if SELECTED_SLOT is None else "nyx-paired-slot-" + SELECTED_SLOT
+    unit = f"{prefix}-{uuid4()}.service"
     args = [
         "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
         f"--unit={unit}", "--property=Type=exec", "--property=RuntimeMaxSec=15",
@@ -163,7 +231,7 @@ def run_transient(operation):
         "--property=SystemCallArchitectures=native", "--property=SystemCallErrorNumber=EPERM",
         "--property=SystemCallFilter=~socket socketpair io_uring_setup io_uring_enter io_uring_register",
         "--property=IPAddressDeny=any",
-        "--property=InaccessiblePaths=-/etc/nyx-dot -/run/credentials -/var/lib/google -/var/lib/cloud /var/lib/nyx-vm-pairing",
+        "--property=InaccessiblePaths=-/etc/nyx-dot -/run/credentials -/var/lib/google -/var/lib/cloud -/var/lib/nyx-vm-pairing -/var/lib/nyx-vm-pairing-slots",
         "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", *fixed[operation],
     ]
     try:
@@ -181,7 +249,7 @@ def offline_self_test():
     import socket
     if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name != USER:
         return 1
-    if any(os.access(path, os.X_OK) for path in (str(STATE), "/etc/nyx-dot", "/run/credentials")):
+    if any(os.access(path, os.X_OK) for path in (str(STATE), str(STATE_SLOTS), "/var/lib/nyx-vm-pairing", "/etc/nyx-dot", "/run/credentials")):
         return 1
     if os.access("/run/docker.sock", os.W_OK):
         return 1
@@ -293,7 +361,10 @@ def serve():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--slot", help="Named worker slot; omit for the legacy singleton.")
     sub = parser.add_subparsers(dest="action", required=True)
+    provision_cli = sub.add_parser("provision")
+    provision_cli.add_argument("--confirm-admin", action="store_true", required=True)
     prepare_cli = sub.add_parser("prepare")
     prepare_cli.add_argument("--confirm-owner-opt-in", action="store_true", required=True)
     enroll_cli = sub.add_parser("enroll")
@@ -301,6 +372,12 @@ def main():
     sub.add_parser("serve")
     sub.add_parser("_offline-self-test")
     args = parser.parse_args()
+    try:
+        if args.slot is not None:
+            configure_slot(args.slot)
+    except WorkerError as error:
+        print(error, file=sys.stderr)
+        return 1
     if args.action == "_offline-self-test":
         return offline_self_test()
     if os.geteuid() != 0:
@@ -309,6 +386,9 @@ def main():
     try:
         if args.action == "serve":
             serve()
+        elif args.action == "provision":
+            provision()
+            print("Named worker slot provisioned; no credentials generated and no service started.")
         else:
             lock = state_path().with_name("installer.lock")
             fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -325,7 +405,7 @@ def main():
     except WorkerError as error:
         print(error, file=sys.stderr)
         return 1
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("Could not finish the local pairing operation.", file=sys.stderr)
         return 1
     return 0

@@ -8,7 +8,18 @@ inbound port. The owner-only Dev shell pilot is unaffected.
 ## First slice: pairing only
 
 - Disabled unless the Dev preview flag is explicitly enabled on the existing
-  public Dev app with PostgreSQL; do not enable this on Pro or a public rollout.
+  public Dev app with PostgreSQL **and** a valid non-empty
+  `NYX_VM_STAGING_OAUTH_OWNERS` is configured. Do not enable this on Pro or as a
+  public rollout. This comma-separated operator setting contains at most 32
+  exact verified owner keys (`oauth:<OAuth subject>`), not emails, patterns,
+  request headers, or Dot identities. Unknown accounts get ordinary
+  Connections, without VM controls or tools; a missing or invalid list shuts
+  off the entire VM preview without changing normal sign-in.
+- Each worker request checks the stored pairing's owner against the same
+  allowlist. Removing a tester blocks their stored enrollment, heartbeat and
+  job credentials; the next startup with a valid staging list revokes and
+  clears their pairing. Use a single Dev web dyno for staging and verify the
+  previous release has stopped serving before relying on an allowlist removal.
 - The owner explicitly selects Connect VM. The future installer generates two
   independent 256-bit random values locally and stores the worker credential
   on the VM. Only the SHA-256 hex hash of the enrollment proof is shared with

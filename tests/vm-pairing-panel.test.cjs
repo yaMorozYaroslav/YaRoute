@@ -7,14 +7,17 @@ const {VM_PAIRING_PANEL_SCRIPT} = require('../dist/connectors/vm-pairing-panel.j
 
 const state = (status, id='8414f4f3-a96c-4979-aa01-913b1ccbbd5d') =>
   ({id,label:'<test-vm>',status,canRunJobs:false});
-function harness(initial){
+function harness(initial,storage=new Map()){
  const nodes = new Map(), calls=[], responses=[];
  const document={getElementById(id){
   if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:'',handlers:{},
     addEventListener(name,fn){this.handlers[name]=fn;}});
   return nodes.get(id);
  }};
- const ctx={document,call:async (name,args)=>{
+ let generated=0;
+ const window={sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
+  crypto:{randomUUID:()=>['27569e5d-4c54-47bf-bdf6-7ed954dd61dd','96ceb5dd-834d-48d3-914a-42fa91766090'][generated++]}};
+ const ctx={document,window,call:async (name,args)=>{
   calls.push({name,args:JSON.parse(JSON.stringify(args))});
   const result=responses.shift();
   if(result instanceof Error)throw result;
@@ -25,7 +28,7 @@ function harness(initial){
  const node=k=>document.getElementById('nyx-vm-'+k);
  const fire=(k,e='click')=>node(k).handlers[e]({preventDefault(){}});
  responses.push(initial);
- return {node,fire,calls,responses,open:()=>{node('pairing').open=true;return fire('pairing','toggle');}};
+ return {node,fire,calls,responses,window,open:()=>{node('pairing').open=true;return fire('pairing','toggle');}};
 }
 
 test('preview is opt-in, rendered only on the designated Dev app, on both launchers',()=>{
@@ -110,4 +113,84 @@ test('unavailable status does not show destructive controls or surface raw tool 
  assert.equal(h.node('pairing-form').hidden,true);
  assert.match(h.node('status').textContent,/unavailable/);
  assert.doesNotMatch(h.node('status').textContent,/raw error/);
+});
+
+const ready=()=>({...state('ready'),canRunJobs:true});
+const id='27569e5d-4c54-47bf-bdf6-7ed954dd61dd';
+const job=(status,extra={})=>({id,operation:'hostname',status,...extra});
+
+test('only an explicitly clicked fixed diagnostic targets the ready displayed pairing',async()=>{
+ const h=harness(ready());
+ assert.equal(h.calls.length,0);
+ await h.open();
+ assert.deepEqual(h.calls.map(c=>c.name),['nyx_vm_pairing_status']);
+ assert.equal(h.node('diagnostic').hidden,false);
+ h.responses.push(job('pending'));
+ await h.fire('diagnostic-run');
+ assert.deepEqual(h.calls[1],{name:'nyx_vm_hostname_request',args:{requestId:id,expectedPairingId:ready().id}});
+ assert.match(h.node('diagnostic-status').textContent,/queued/);
+ await h.fire('diagnostic-run');
+ assert.equal(h.calls.length,2,'A queued job is never silently resubmitted');
+ h.responses.push(job('running'));
+ await h.fire('diagnostic-refresh');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_hostname_status',args:{id}});
+ h.responses.push(job('complete',{stdout:'<img onerror=alert(1)>',stderr:'Diagnostic error',exitCode:17}));
+ await h.fire('diagnostic-refresh');
+ assert.equal(h.node('diagnostic-output').hidden,false);
+ assert.equal(h.node('diagnostic-exit').textContent,'Exit code: 17');
+ assert.equal(h.node('diagnostic-stdout').textContent,'<img onerror=alert(1)>');
+ assert.equal(h.node('diagnostic-stderr').textContent,'Diagnostic error');
+ assert.equal(h.node('diagnostic-stdout').innerHTML,undefined);
+});
+
+test('uncertain submission survives reopening in the same session and retries the same UUID',async()=>{
+ const storage=new Map();
+ const h=harness(ready(),storage);
+ await h.open();
+ h.responses.push(new Error('do not echo this transport detail'));
+ await h.fire('diagnostic-run');
+ assert.match(h.node('diagnostic-status').textContent,/Could not confirm/);
+ assert.equal(h.node('diagnostic-id').textContent,id);
+ const reopened=harness(ready(),storage);
+ reopened.window.crypto.randomUUID=()=>{throw new Error('No new request ID on a retry');};
+ await reopened.open();
+ assert.deepEqual(reopened.calls.map(c=>c.name),['nyx_vm_pairing_status']);
+ assert.equal(reopened.node('diagnostic-run').textContent,'Retry same hostname check');
+ reopened.responses.push(job('pending'));
+ await reopened.fire('diagnostic-run');
+ assert.deepEqual(reopened.calls[1],h.calls[1]);
+ assert.equal(storage.size,1);
+});
+
+test('disabled, offline, absent, revoked and replaced pairings cannot dispatch from the panel',async()=>{
+ for(const s of [state('not_paired'),state('ready'),state('offline'),state('revoked'),state('pending')]){
+  const h=harness(s);
+  await h.open();
+  assert.equal(h.node('diagnostic').hidden,true,s.status);
+  await h.fire('diagnostic-run');
+  assert.equal(h.calls.length,1,s.status);
+ }
+ const h=harness(ready());
+ await h.open();
+ h.responses.push({id,status:'unavailable'},state('revoked'));
+ await h.fire('diagnostic-run');
+ assert.equal(h.node('diagnostic').hidden,true);
+ assert.equal(h.node('diagnostic-stdout').textContent,'');
+ assert.deepEqual(h.calls.map(c=>c.name),['nyx_vm_pairing_status','nyx_vm_hostname_request','nyx_vm_pairing_status']);
+});
+
+test('indeterminate and foreign result cannot be rerun or exposed by the controls',async()=>{
+ const h=harness(ready());
+ await h.open();
+ h.responses.push(job('pending'));
+ await h.fire('diagnostic-run');
+ h.responses.push(job('complete',{id:'713b8085-240e-4e56-9a7f-20491f0e2eba',stdout:'foreign',stderr:'',exitCode:0}));
+ await h.fire('diagnostic-refresh');
+ assert.equal(h.node('diagnostic-output').hidden,true);
+ assert.equal(h.node('diagnostic-stdout').textContent,'');
+ h.responses.push(job('indeterminate'));
+ await h.fire('diagnostic-refresh');
+ assert.match(h.node('diagnostic-status').textContent,/not automatically repeated/);
+ await h.fire('diagnostic-run');
+ assert.equal(h.calls.filter(c=>c.name==='nyx_vm_hostname_request').length,1);
 });

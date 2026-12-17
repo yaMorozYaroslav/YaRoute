@@ -5,6 +5,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { VmPairings } = require('../dist/connectors/vm-pairings');
+const { VmStagingAccess } = require('../dist/connectors/vm-staging-access');
 const { VmPairingsService } = require('../dist/connectors/vm-pairings.service');
 const { VmPairingsController } = require('../dist/connectors/vm-pairings.controller');
 
@@ -15,7 +16,7 @@ const secret = () => randomBytes(32).toString('hex');
 
 test('optional pairing: owner isolation, expiry, atomic use, heartbeat and revoke', async () => {
   const postgres = new PGlite();
-  const vm = new VmPairings(postgres);
+  const vm = new VmPairings(postgres,VmStagingAccess.parse(owner+","+other));
   let app;
   try {
     await vm.initialize();
@@ -31,7 +32,7 @@ test('optional pairing: owner isolation, expiry, atomic use, heartbeat and revok
         body:JSON.stringify(body)});
 
     assert.deepEqual(await vm.status(owner),{status:'not_paired',canRunJobs:false});
-    await assert.rejects(() => vm.begin('first','Not OAuth',hash(secret())),/OWNER_REQUIRED/);
+    await assert.rejects(() => vm.begin('first','Not OAuth',hash(secret())),/PREVIEW_UNAVAILABLE/);
     const expiredProof = secret();
     const expired = await vm.begin(owner,'Expired test',hash(expiredProof));
     await postgres.query("UPDATE nyx_vm_pairings_v1 SET enrollment_expires_at=now()-interval '1 second' WHERE id=$1",[expired.id]);

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { VmStagingAccess } from './vm-staging-access';
 
 type Row = { id: string; label: string; phase: string; last_seen_at: Date | null };
 interface PairingDb {
@@ -12,7 +13,7 @@ export function isVmPairingId(id: string) {
 }
 
 export class VmPairings {
-  constructor(private readonly db: PairingDb, private readonly diagnosticsAvailable = false) {}
+  constructor(private readonly db: PairingDb, private readonly access: VmStagingAccess, private readonly diagnosticsAvailable = false) {}
 
   async initialize() {
     await this.db.query(`CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -23,9 +24,12 @@ export class VmPairings {
     )`);
   }
 
-  private owner(owner: string) {
-    if (!/^oauth:[^\s]{1,512}$/.test(owner)) throw new Error('VM_PAIRING_OWNER_REQUIRED');
+  async revokeRemovedStagingOwners() {
+    await this.db.query(`UPDATE ${TABLE}
+      SET phase='revoked',enrollment_digest=NULL,worker_digest=NULL,last_seen_at=NULL
+      WHERE phase<>'revoked' AND NOT (owner_id=ANY($1::text[]))`, [this.access.sqlOwnerKeys()]);
   }
+
   private digest(proof: string) {
     if (!DIGEST.test(proof)) return null;
     return createHash('sha256').update(proof, 'ascii').digest('hex');
@@ -38,7 +42,7 @@ export class VmPairings {
   // The owner supplies a digest of a random proof generated on the VM. The
   // raw proof never passes through MCP. Reissuing an expired code changes the ID.
   async begin(owner: string, label: string, enrollmentDigest: string) {
-    this.owner(owner);
+    this.access.require(owner);
     if (!label || label.length > 64 || /[\u0000-\u001f\u007f]/.test(label) || !DIGEST.test(enrollmentDigest)) {
       throw new Error('VM_PAIRING_INPUT_INVALID');
     }
@@ -58,27 +62,27 @@ export class VmPairings {
 
   async enroll(id: string, proof: string, workerDigest: string) {
     const digest = this.digest(proof);
-    if (!isVmPairingId(id) || !digest || !DIGEST.test(workerDigest) || workerDigest === digest) return false;
+    if (!this.access.enabled || !isVmPairingId(id) || !digest || !DIGEST.test(workerDigest) || workerDigest === digest) return false;
     const result = await this.db.query(`UPDATE ${TABLE} SET phase='enrolled',worker_digest=$3,
       enrollment_digest=NULL WHERE id=$1 AND phase='pending' AND enrollment_digest=$2
-      AND enrollment_expires_at>now() RETURNING id`, [id,digest,workerDigest]);
+      AND enrollment_expires_at>now() AND owner_id=ANY($4::text[]) RETURNING id`, [id,digest,workerDigest,this.access.sqlOwnerKeys()]);
     return result.rows.length === 1;
   }
 
   async heartbeat(id: string, credential: string, offlineSelfTestPassed: boolean) {
     const digest = this.digest(credential);
-    if (!isVmPairingId(id) || !digest) return false;
+    if (!this.access.enabled || !isVmPairingId(id) || !digest) return false;
     // The test report is the worker's own claim, not remote attestation. This
     // preview intentionally cannot accept or dispatch commands.
     const result = await this.db.query(`UPDATE ${TABLE}
       SET phase=CASE WHEN $3::boolean THEN 'ready' ELSE 'enrolled' END,last_seen_at=now()
-      WHERE id=$1 AND worker_digest=$2 AND phase IN ('enrolled','ready')
-      RETURNING id`, [id,digest,offlineSelfTestPassed]);
+      WHERE id=$1 AND worker_digest=$2 AND phase IN ('enrolled','ready') AND owner_id=ANY($4::text[])
+      RETURNING id`, [id,digest,offlineSelfTestPassed,this.access.sqlOwnerKeys()]);
     return result.rows.length === 1;
   }
 
   async status(owner: string) {
-    this.owner(owner);
+    this.access.require(owner);
     const result = await this.db.query(`SELECT id,label,last_seen_at,CASE
       WHEN phase='pending' AND enrollment_expires_at<=now() THEN 'expired'
       WHEN phase='ready' AND last_seen_at < now()-interval '2 minutes' THEN 'offline'
@@ -92,7 +96,7 @@ export class VmPairings {
   }
 
   async revoke(owner: string, expectedPairingId: string) {
-    this.owner(owner);
+    this.access.require(owner);
     if (!isVmPairingId(expectedPairingId)) return { revoked:false };
     const result = await this.db.query(`UPDATE ${TABLE}
       SET phase='revoked',enrollment_digest=NULL,worker_digest=NULL,last_seen_at=NULL

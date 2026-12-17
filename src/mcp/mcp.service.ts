@@ -41,7 +41,7 @@ import { SafeGithubCli, publicGithubCliReadiness } from '../connectors/github-cl
 import { HerokuBrokerClient } from '../connectors/heroku-broker.client';
 import { herokuReadAuthorization } from '../connectors/heroku-read-policy';
 import { GithubAppService, githubInstallationUrl } from '../connectors/github-app.service';
-import { CONNECTIONS_PANEL_URI, CONNECTIONS_PANEL_HTML, CONNECTIONS_HOME_URI, CONNECTIONS_HOME_HTML, CONNECTIONS_PANEL_LABEL, CONNECTIONS_HOME_LABEL, CONNECTIONS_PANEL_BRAND_ORIGIN } from '../connectors/connections-panel';
+import { ownerConnectionsResources, CONNECTIONS_PANEL_LABEL, CONNECTIONS_HOME_LABEL, CONNECTIONS_PANEL_BRAND_ORIGIN } from '../connectors/connections-panel';
 import type { ConnectorCapability, ConnectorResourceRule } from '../connectors/connector-registry';
 import { ACCOUNT_VIEW_URI, ACCOUNT_VIEW_HTML, signStorageView, verifyStorageView } from '../connectors/multi-account-view';
 import { compatibilityResourceUri } from './mcp-ui-version';
@@ -114,7 +114,10 @@ export class McpService {
     });
 
     const vmPairings = this.vmPairingsService;
-    if (vmPairings?.enabled()) {
+    const stagingOwner = vmPairings?.enabledFor(this.ownerContext.getStore()) === true;
+    const {CONNECTIONS_PANEL_URI,CONNECTIONS_PANEL_HTML,CONNECTIONS_HOME_URI,CONNECTIONS_HOME_HTML} =
+      ownerConnectionsResources(stagingOwner);
+    if (vmPairings && stagingOwner) {
       server.registerTool('nyx_vm_pairing_begin', {
         description: 'Optional Connect VM preview: start a pairing for your own machine. Only send the generated SHA-256 proof digest, not a credential. Does not allow commands.',
         _meta: {ui:{visibility:['app']}},
@@ -133,13 +136,13 @@ export class McpService {
       }, async ({expectedPairingId}) => this.safeTool(() => vmPairings.vmPairings().revoke(this.connectorOwner(),expectedPairingId)));
     }
 
-    if (vmPairings?.diagnosticsEnabled()) {
+    if (stagingOwner && vmPairings?.diagnosticsEnabled()) {
       server.registerTool('nyx_vm_hostname_request', {
         description: 'Queue an explicit, fixed hostname diagnostic on your ready paired VM. No Bash or command arguments. Keep the same request ID on a retry.',
-        inputSchema: z.object({requestId:z.uuid()}).strict(),
+        inputSchema: z.object({requestId:z.uuid(),expectedPairingId:z.uuid().optional()}).strict(),
         annotations: { readOnlyHint:false, destructiveHint:false, openWorldHint:false },
-      }, async ({requestId}) => this.safeTool(async () =>
-        (await vmPairings.vmDiagnostics().enqueue(this.connectorOwner(),requestId)) ??
+      }, async ({requestId,expectedPairingId}) => this.safeTool(async () =>
+        (await vmPairings.vmDiagnostics().enqueue(this.connectorOwner(),requestId,expectedPairingId)) ??
         {id:requestId,status:'unavailable'}));
       server.registerTool('nyx_vm_hostname_status', {
         description: 'Read the fixed hostname diagnostic receipt for your own paired VM.',

@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { PGlite } = require('@electric-sql/pglite');
 const { VmPairings } = require('../dist/connectors/vm-pairings');
+const { VmStagingAccess } = require('../dist/connectors/vm-staging-access');
 const { VmDiagnosticJobs } = require('../dist/connectors/vm-diagnostic-jobs');
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
@@ -11,8 +12,9 @@ const secret = () => randomBytes(32).toString('hex');
 test('unwired durable VM diagnostics: two accounts, explicit readiness, result custody and no retry', async () => {
   const db = new PGlite();
   try {
-    const pairing = new VmPairings(db);
-    let queue = new VmDiagnosticJobs(db);
+    const access = VmStagingAccess.parse("oauth:a,oauth:b");
+    const pairing = new VmPairings(db,access);
+    let queue = new VmDiagnosticJobs(db,access);
     await pairing.initialize();
     await queue.initialize();
     const [a,b] = await Promise.all(['oauth:a','oauth:b'].map(async owner => {
@@ -44,7 +46,7 @@ test('unwired durable VM diagnostics: two accounts, explicit readiness, result c
     assert.ok(await queue.complete(a.id,a.worker,first,receipt));
     assert.ok(await queue.complete(a.id,a.worker,first,receipt));
     assert.equal(await queue.complete(a.id,a.worker,first,{...receipt,stdout:'changed'}),false);
-    queue = new VmDiagnosticJobs(db); // re-instantiation does not lose jobs or receipts
+    queue = new VmDiagnosticJobs(db,access); // re-instantiation does not lose jobs or receipts
     assert.deepEqual(await queue.status(a.owner,first),{id:first,operation:'hostname',status:'complete',...receipt});
     assert.equal((await queue.status(b.owner,first)).status,'running');
 
