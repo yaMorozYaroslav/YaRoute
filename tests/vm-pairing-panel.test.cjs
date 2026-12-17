@@ -44,14 +44,16 @@ test('preview is opt-in, rendered only on the designated Dev app, on both launch
  const enabled=preview(stage);
  assert.match(enabled.panel,/id="nyx-vm-pairing"/);
  assert.match(enabled.home,/id="nyx-vm-pairing"/);
+ assert.match(enabled.panel,/data-open="nyx-vm-pairing"/);
+ assert.match(enabled.home,/data-open="nyx-vm-pairing"/);
  assert.match(enabled.panel,/does not grant Bash access/);
  assert.doesNotMatch(enabled.panel,/postgresql:\/\/test\.invalid/);
- assert.match(enabled.uri,/v17\.html$/);
+ assert.match(enabled.uri,/v18\.html$/);
  for(const disabled of [{...stage,NYX_VM_PAIRING_PREVIEW:'false'},
   {...stage,NYX_DEPLOYMENT_MODE:'private'},{...stage,DATABASE_URL:''},{...stage,HEROKU_APP_NAME:'nest-nyx-pro'}]){
   const view=preview(disabled);
-  assert.doesNotMatch(view.panel,/id="nyx-vm-pairing"/);
-  assert.doesNotMatch(view.home,/id="nyx-vm-pairing"/);
+  assert.doesNotMatch(view.panel,/(?:id|data-open)="nyx-vm-pairing"/);
+  assert.doesNotMatch(view.home,/(?:id|data-open)="nyx-vm-pairing"/);
   assert.match(view.uri,/v16\.html$/);
  }
 });

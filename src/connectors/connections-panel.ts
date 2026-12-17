@@ -12,10 +12,11 @@ const connectionsIsDev = process.env.NYX_DEPLOYMENT_MODE === 'public' ||
   process.env.NYX_PUBLIC_URL === 'https://dev-nest-nyx-0df80c227630.herokuapp.com';
 const connectionsKind = connectionsIsDev ? 'dev' : 'pro';
 const vmPairingEnabled = vmPairingPanelEnabled();
+const vmAddChoice = '<button type="button" data-open="nyx-vm-pairing">🖥️ Connect VM<small>Open optional pairing for your own VM</small></button>';
 const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connections/v16.html';
 const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
-export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v17.html') : legacyConnectionsPanelUri;
-export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v17.html') : legacyConnectionsHomeUri;
+export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v18.html') : legacyConnectionsPanelUri;
+export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v18.html') : legacyConnectionsHomeUri;
 export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyx Dev · Connections' : '🟣 NestNyx Pro · Connections';
 export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyx Dev · Home' : '🏠 NestNyx Pro · Home';
 // Public users connect only their own storage; never show the operator's
@@ -185,29 +186,29 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
  <div class="session-person-main"><div class="session-label" id="nyx-session-user">Checking signed-in account…</div>
  <div class="session-reference" id="nyx-session-reference">OAuth verification pending</div></div></div>
  <div class="session-actions"><button class="session-switch" id="nyx-add-google-login" type="button" aria-expanded="false" aria-controls="nyx-login-add-help">+ Add Google account</button>
- <label for="nyx-switch-account-select">Switch account</label>
- <select class="session-switch" id="nyx-switch-account-select" aria-label="Switch account">
- <option value="current">Current authenticated Google account</option>
- <option value="all">View other connected Google accounts…</option>
- </select>
+ ${publicTenantStorage ? '<button class="session-switch" id="nyx-view-google-accounts" type="button">View linked Google accounts</button>' : ''}
  <button class="session-switch" id="nyx-switch-login" type="button" aria-expanded="false" aria-controls="nyx-switch-help">About account views</button></div>
  <div id="nyx-login-add-help" hidden role="region" aria-label="Add a Google login">
  <strong>Keep your existing account connected.</strong>
- <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → NestNyx Dev → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
+ <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyx Dev' : 'NestNyx Pro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
  <p>ChatGPT owns the Google login picker. NestNyx cannot start that native picker inside an MCP Apps iframe. This panel's cloud-account selector only shows storage authorized to the current login.</p>
  </div>
  <div id="nyx-switch-help" hidden role="region" aria-label="How multi-account views work">
  <strong>Both Google logins remain independently connected.</strong>
- <p>Selecting another account opens one combined read-only viewer with an email dropdown populated from separately authenticated, signed account snapshots. This panel cannot silently switch Google OAuth identities; no reconnect is needed.</p>
- <p>ChatGPT requests a signed three-minute snapshot from each linked account. Every actual operation still uses the exact connection owner's OAuth credentials and server-enforced grants. No account inherits another account's private Rclone or MEGA credentials.</p>
- <p>Manage the two native logins under ChatGPT Settings → Plugins → DevNestNyx → Connected accounts.</p>
+ <p>To work as another Google account, open a fresh panel for that connected login. This panel stays signed in as the account shown above.</p>
+ <form id="nyx-open-linked-login" autocomplete="off">
+  <label>Linked Google email <input id="nyx-linked-login-email" type="email" required maxlength="254" autocomplete="off" spellcheck="false"></label>
+  <button type="submit">Open panel for this login</button>
+ </form>
+ ${publicTenantStorage ? '<p>View linked Google accounts opens one combined read-only viewer from a signed three-minute snapshot from each linked account. It does not change the active login.</p>' : ''}
+ <p>Manage native logins under ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts, when available.</p>
  </div>
  <p class="account-detail" id="nyx-active-identity">No active cloud account selected.</p>
  </div>
  <div class="account-picker">
  <label for="nyx-account-select">Storage connection within this Google login</label>
  <select id="nyx-account-select" aria-label="Switch between your authorized storage accounts"><option value="">No active account</option></select>
- <p class="muted">This selector chooses one storage remote within the signed-in Google login. Use Switch account above to view all linked Google logins.</p>
+ <p class="muted">This selector chooses one storage remote within the signed-in Google login. This storage selector does not change the signed-in Google account.</p>
  <button id="nyx-google-shortcut" type="button" ${publicMegaOnly ? 'disabled title="Google Drive is disabled in MEGA-only mode"' : ''}>Connect Google Drive</button>
  </div>
 </div>
@@ -222,7 +223,8 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
 <button type="button" data-open="nyx-mega-group">🗄️ MEGA<small>Connect your own MEGA account</small></button>
 <button type="button" data-open="nyx-rclone-group" ${publicTenantStorage ? 'hidden' : ''}>🧰 Existing Rclone<small>View private configuration metadata</small></button>
 <button type="button" id="nyx-import-all" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
-<button type="button" data-open="nyx-other-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
+<button type="button" data-open="nyx-github-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
+${vmPairingEnabled ? vmAddChoice : ''}
 </div>
 <p class="muted">${publicTenantStorage ? (publicMegaOnly ? (megaMutationEnabled ? 'Sign in with Google to NestNyx first. Your MEGA starts with listing access; you can separately request move/rename and delete-to-trash permissions and reauthorize credentials. Live writes require a disposable-file test.' : 'Sign in with Google to NestNyx first, then connect your own read-only MEGA account.') + ' The operator\'s private Rclone is inaccessible to public tenants.' : (megaMutationEnabled ? 'Connect your own Google Drive (read-only pilot) or MEGA (read-only initially, with separately gated move/trash permissions).' : 'Connect your own read-only Google Drive or MEGA storage.') + ' Other users and private legacy remotes remain inaccessible.') : 'Multi-user storage onboarding requires a separate isolated public deployment.'} Never enter credentials in ChatGPT.</p>
 </section>
@@ -244,12 +246,12 @@ ${vmPairingEnabled ? VM_PAIRING_PANEL_HTML : ''}
 <div class="nyx-provider-list"><p id="nyx-owner-status">Verification unavailable</p>
 <button id="nyx-owner-link" type="button">Verify my Google identity</button>
 <p class="muted">Private legacy credentials remain exclusively on the isolated private service. This panel never receives them.</p><div id="nyx-private-read-controls" hidden><div class="row"><button id="nyx-private-roots" type="button">Load my private roots</button><label>Root <select id="nyx-private-root"></select></label><label>Path <input id="nyx-private-path" type="text" maxlength="1024" placeholder="Optional subfolder"></label><button id="nyx-private-list" type="button">List files</button></div><div id="nyx-private-items" aria-live="polite"></div></div></div></details>
-<details class="nyx-provider-group" id="nyx-other-group"><summary>🧩 Other services · GitHub <span class="nyx-provider-count" id="nyx-other-count">Loading</span></summary>
+<details class="nyx-provider-group" id="nyx-github-group"><summary>🐙 GitHub <span class="nyx-provider-count" id="nyx-github-count">Loading</span></summary>
 <div class="nyx-provider-list">
 <div id="new-github-container" hidden><h2>Add GitHub connection</h2>
 <form id="new-form" class="row"><label>Name <input id="new-name" type="text" maxlength="80" placeholder="My development projects" required></label><button type="submit">Create GitHub connection</button></form>
 <p class="muted">Multiple named, repository-scoped GitHub connections are supported. No secrets are entered here.</p></div>
-<div class="row" style="justify-content:space-between"><h2>GitHub connections</h2><button id="refresh" type="button">Refresh GitHub</button></div>
+<div class="row" style="justify-content:space-between"><h2>GitHub connections</h2><div class="row"><button id="nyx-add-github" type="button">Add GitHub</button><button id="refresh" type="button">Refresh GitHub</button></div></div>
 <div id="connection-list" aria-live="polite">Loading…</div>
 </div></details>
 <div id="message" role="status" aria-live="polite"></div>
@@ -282,9 +284,13 @@ document.getElementById('nyx-worker-copy')?.addEventListener('click',async()=>{
 });
 const remoteReadChecks=new Map();
 const pending=new Map();let rpcId=0,connecting;
-function request(method,params){
+function request(method,params,timeoutMs){
  return new Promise((resolve,reject)=>{
-  const id=++rpcId;pending.set(id,{resolve,reject});
+  const id=++rpcId;
+  const timer=timeoutMs===undefined ? undefined : setTimeout(()=>{
+   pending.delete(id);reject(Error('Host did not answer the request'));
+  },timeoutMs);
+  pending.set(id,{resolve,reject,timer});
   window.parent.postMessage({jsonrpc:'2.0',id,method,params},'*');
  });
 }
@@ -292,7 +298,7 @@ window.addEventListener('message',function(event){
  if(event.source!==window.parent)return;
  const m=event.data;if(!m||m.jsonrpc!=='2.0')return;
  if(typeof m.id==='number' && pending.has(m.id)){
-  const p=pending.get(m.id);pending.delete(m.id);
+  const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);
   if(m.error)p.reject(new Error(m.error.message||'Host refused the request'));
   else p.resolve(m.result);
  }
@@ -443,9 +449,6 @@ async function refreshSessionIdentity(){
    const label=identity.email || identity.displayName ||
      (identity.provider+' · Account '+identity.accountHint);
    document.getElementById('nyx-session-user').textContent=label;
-   const loginPicker=document.getElementById('nyx-switch-account-select');
-   loginPicker.options[0].textContent=identity.email||label;
-   loginPicker.value='current';
    document.getElementById('nyx-session-account-state').textContent=
      (identity.email?'Verified Google login: ':'Google account reference: ')+
      (identity.email||identity.accountHint)+' · This login owns the connections below';
@@ -473,13 +476,10 @@ async function refreshSessionIdentity(){
    liveMegaWritesAvailable=identity.storageWriteAvailable===true;
  }catch{
    document.getElementById('nyx-session-user').textContent='Authenticated session';
-   const loginPicker=document.getElementById('nyx-switch-account-select');
-   loginPicker.options[0].textContent='Current authenticated Google account';
-   loginPicker.value='current';
    document.getElementById('nyx-session-account-state').textContent=
      'Google login information unavailable; this view remains owner-scoped';
    document.getElementById('nyx-session-reference').textContent=
-     'Identity details unavailable. Disconnect/reconnect to refresh tools.';
+     'Identity details unavailable. Reopen this panel under the intended connection.';
    liveMegaWritesAvailable=false;
    const avatar=document.getElementById('nyx-session-avatar');avatar.replaceChildren(document.createTextNode('G'));
    avatar.setAttribute('aria-label','Google profile avatar unavailable');
@@ -959,8 +959,8 @@ async function refreshTenantStorage(){
 function render(connections){
  root.replaceChildren();
  const github=connections.filter(c=>c && c.provider==='github' && c.status!=='revoked');
- document.getElementById('nyx-other-count').textContent=github.length+' account'+(github.length===1?'':'s');
- if(!github.length){root.append(el('p','No GitHub accounts yet. Use the green + button to add one.'));return;}
+ document.getElementById('nyx-github-count').textContent=github.length+' account'+(github.length===1?'':'s');
+ if(!github.length){root.append(el('p','No GitHub accounts yet. Choose Add GitHub to connect one.'));return;}
  for(const c of github){
   const box=el('div');box.className='card';
   const title=el('div');title.className='row';
@@ -1108,13 +1108,21 @@ quickAdd.addEventListener('click',()=>{
  addMenu.hidden=!addMenu.hidden;
  quickAdd.setAttribute('aria-expanded',String(!addMenu.hidden));
 });
+function revealGitHubForm(){
+ document.getElementById('nyx-github-group').open=true;
+ document.getElementById('new-github-container').hidden=false;
+ document.getElementById('new-name').focus();
+}
+document.getElementById('nyx-add-github').addEventListener('click',revealGitHubForm);
 for(const choice of document.querySelectorAll('#nyx-provider-choices button[data-open]')){
  choice.addEventListener('click',()=>{
   const target=document.getElementById(choice.dataset.open);
   if(target)target.open=true;
-  if(choice.dataset.github==='true'){
-   document.getElementById('new-github-container').hidden=false;
-   document.getElementById('new-name').focus();
+  if(choice.dataset.open==='nyx-vm-pairing'){
+   // Open the existing section only; pairing still requires a separate form submission.
+   target?.querySelector('summary')?.focus();
+  }else if(choice.dataset.github==='true'){
+   revealGitHubForm();
   }else if(choice.dataset.open==='nyx-rclone-group'){
    show('Rclone credentials must be managed privately on the server. Inventory is read-only.');
   }else{
@@ -1139,20 +1147,35 @@ document.getElementById('nyx-switch-login').addEventListener('click',()=>{
  const help=document.getElementById('nyx-switch-help');help.hidden=!help.hidden;
  document.getElementById('nyx-switch-login').setAttribute('aria-expanded',String(!help.hidden));
 });
-document.getElementById('nyx-switch-account-select').addEventListener('change',async e=>{
- if(e.target.value!=='all')return;
- const prompt='Open ONE NestNyx Dev combined Connections viewer for both of my linked Google accounts. Call nyx_account_view_snapshot separately under each authenticated plugin connection, then nyx_accounts_view using both signed snapshots. Show one Switch account dropdown containing the authenticated Google email addresses, not Primary/Personal tabs. Keep both accounts connected and owner-isolated. Read-only view; no file, credential, or permission changes.';
- const send=window.openai?.sendFollowUpMessage;
- if(typeof send!=='function'){
-   show('Ask ChatGPT: '+prompt,true);
-   e.target.value='current';return;
- }
+async function sendPanelRequest(prompt){
+ await ready;
+ const result=await request('ui/message',{role:'user',content:[{type:'text',text:prompt}]},5000);
+ if(result?.isError)throw Error('Host refused the request');
+}
+async function openLinkedGoogleAccounts(){
+ const prompt='Open the read-only NestNyxDev Connections viewer for both of my linked Google accounts. Call nyx_account_view_snapshot under each account separately, then call nyx_accounts_view with those signed snapshots. Do not change any connection or permission.';
  try{
-   await send({prompt});
-   show('Requested the combined Google-account email dropdown. This signed-in session remains unchanged.');
+   await sendPanelRequest(prompt);
+   show('Requested the read-only viewer. This panel’s signed-in account is unchanged.');
  }catch{
-   show('Cannot open the combined viewer. Ask ChatGPT: '+prompt,true);
- }finally{e.target.value='current';}
+   show('This panel could not open the viewer. Ask in chat: Show both of my NestNyxDev accounts.',true);
+ }
+}
+document.getElementById('nyx-view-google-accounts')?.addEventListener('click',openLinkedGoogleAccounts);
+document.getElementById('nyx-open-linked-login').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const email=document.getElementById('nyx-linked-login-email').value.trim().toLowerCase();
+ if(email.length>254||!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)){
+   return show('Enter the email of an already linked Google account.',true);
+ }
+ const app=${connectionsIsDev ? "'NestNyxDev'" : "'NestNyxPro'"};
+ try{
+   await sendPanelRequest('Open a fresh '+app+' Connections panel for my already linked Google account '+email+
+     '. Use only the connector link whose verified profile email matches exactly. If none matches, tell me; do not use another account. Only open the panel. Do not change any connection or permission.');
+   show('Requested a new panel. Check the signed-in email in the new panel before making changes.');
+ }catch{
+   show('Ask in chat: Open '+app+' Connections for '+email+'.',true);
+ }
 });
 document.getElementById('nyx-account-select').addEventListener('change',e=>{
  selectedTenantAccount=e.target.value;refreshTenantStorage();
@@ -1226,9 +1249,9 @@ export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
 /** Serve optional controls only in the authenticated staging owner's resource. */
 export function ownerConnectionsResources(fullVmPanel: boolean) {
   const panelHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_PANEL_HTML :
-    CONNECTIONS_PANEL_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_PANEL_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
   const homeHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_HOME_HTML :
-    CONNECTIONS_HOME_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_HOME_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
   return {
     CONNECTIONS_PANEL_URI:fullVmPanel ? CONNECTIONS_PANEL_URI : legacyConnectionsPanelUri,
     CONNECTIONS_PANEL_HTML:panelHtml,
