@@ -11,6 +11,20 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
   <summary>🖥️ Connect VM <span class="nyx-provider-count">Optional · Dev preview</span></summary>
   <div class="nyx-provider-list">
     <p>Connect your own VM only if you want to test the NestNyx connection. Dot and inbound SSH are not required. This preview does not grant Bash access.</p>
+    <details id="nyx-vm-access-options">
+      <summary>VM access options</summary>
+      <section aria-labelledby="nyx-vm-git-heading">
+        <h3 id="nyx-vm-git-heading">Git CLI / GitHub</h3>
+        <p>GitHub connects per NestNyx account. Use the GitHub section to authorize specific repositories. That does not install GitHub CLI (gh), transfer credentials to this VM, or enable network access for its jobs.</p>
+        <button id="nyx-vm-github-connections" type="button">Open GitHub connections</button>
+        <p id="nyx-vm-git-navigation" role="status" aria-live="polite"></p>
+        <p>Running GitHub commands on the VM is not available in this preview.</p>
+      </section>
+      <section aria-labelledby="nyx-vm-ssh-heading">
+        <h3 id="nyx-vm-ssh-heading">Temporary admin SSH</h3>
+        <p>Separate from GitHub and from VM pairing. This preview does not create SSH sessions or enable sudo. VM administration requires separate, time-limited owner-approved access.</p>
+      </section>
+    </details>
     <p id="nyx-vm-status" role="status" aria-live="polite">Open to check this account's VM pairing.</p>
     <p id="nyx-vm-pairing-id-line" hidden>Pairing ID (not a secret): <code id="nyx-vm-pairing-id"></code></p>
     <form id="nyx-vm-pairing-form" autocomplete="off" hidden>
@@ -213,6 +227,12 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   if(!panel.open||opened)return;
   opened=true;
   return operate(refreshPairing);
+ });
+ vmField('github-connections').addEventListener('click',()=>{
+  const section=document.getElementById('nyx-github-group')||document.getElementById('nyx-other-group');
+  if(!section){vmField('git-navigation').textContent='Open the Connections panel to manage GitHub.';return;}
+  section.open=true;
+  section.querySelector?.('summary')?.focus();
  });
  vmField('refresh').addEventListener('click',()=>operate(refreshPairing));
  form.addEventListener('submit',(event)=>{
