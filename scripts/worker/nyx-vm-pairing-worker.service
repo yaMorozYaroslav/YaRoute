@@ -1,0 +1,18 @@
+[Unit]
+Description=NestNyx opt-in VM pairing and fixed diagnostic worker (Dev only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /opt/nyx-vm-pairing/vm_pairing_worker.py serve
+Restart=on-failure
+RestartSec=10
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,71 @@
+import { Body, Controller, Header, Headers, HttpCode, NotFoundException, Param, Post, UnauthorizedException } from '@nestjs/common';
+import { z } from 'zod';
+import { Public } from '../common/public.decorator';
+import { VmPairingsService } from './vm-pairings.service';
+
+const enrollment = z.object({workerCredentialDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const heartbeat = z.object({offlineSelfTestPassed:z.boolean()}).strict();
+const claim = z.object({}).strict();
+const receipt = z.object({id:z.uuid(),stdout:z.string().max(8192),stderr:z.string().max(8192),
+  exitCode:z.number().int().min(0).max(255)}).strict();
+
+@Controller('vm-pairing-worker')
+@Public()
+export class VmPairingsController {
+  constructor(private readonly service: VmPairingsService) {}
+  private credential(header?: string) {
+    if (!this.service.enabled()) throw new NotFoundException();
+    const parsed = typeof header === 'string' ? header.match(/^Bearer ([a-f0-9]{64})$/) : null;
+    if (!parsed) throw new UnauthorizedException();
+    return parsed[1];
+  }
+
+  @Post(':id/enroll')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async enroll(@Param('id') id: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    const proof = this.credential(authorization);
+    const input = enrollment.safeParse(body);
+    if (!input.success || !await this.service.vmPairings().enroll(id,proof,input.data.workerCredentialDigest)) {
+      throw new UnauthorizedException();
+    }
+    return { accepted:true };
+  }
+
+  @Post(':id/heartbeat')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async heartbeat(@Param('id') id: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    const credential = this.credential(authorization);
+    const input = heartbeat.safeParse(body);
+    if (!input.success || !await this.service.vmPairings().heartbeat(id,credential,input.data.offlineSelfTestPassed)) {
+      throw new UnauthorizedException();
+    }
+    return { accepted:true,canRunJobs:input.data.offlineSelfTestPassed && this.service.diagnosticsEnabled() };
+  }
+
+  @Post(':id/claim')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async claim(@Param('id') id: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    if (!this.service.diagnosticsEnabled()) throw new NotFoundException();
+    const credential = this.credential(authorization);
+    if (!claim.safeParse(body).success) throw new UnauthorizedException();
+    const result = await this.service.vmDiagnostics().claimAuthorized(id,credential);
+    if (!result) throw new UnauthorizedException();
+    return result;
+  }
+
+  @Post(':id/complete')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async complete(@Param('id') id: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    if (!this.service.diagnosticsEnabled()) throw new NotFoundException();
+    const credential = this.credential(authorization);
+    const input = receipt.safeParse(body);
+    if (!input.success || !await this.service.vmDiagnostics().complete(id,credential,input.data.id,input.data)) {
+      throw new UnauthorizedException();
+    }
+    return { accepted:true };
+  }
+}
