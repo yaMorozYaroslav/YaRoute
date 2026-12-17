@@ -198,7 +198,7 @@ export class McpService {
       async()=>({contents:[{
         uri:diagnosticUi,mimeType:'text/html;profile=mcp-app',
         text:'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>NestNyx UI Diagnostic</title></head><body><main style="font:16px system-ui;padding:24px"><h1>NestNyx UI resource loaded</h1><p>This is a static, read-only rendering check. No credentials or storage were accessed.</p></main></body></html>',
-        _meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}}},
+        _meta:{ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],resourceDomains:[]}}},
       }]}));
     server.registerTool('nyx_ui_diagnostic',{
       title:'Open NestNyx UI diagnostic',
@@ -376,7 +376,7 @@ export class McpService {
         uri:legacyConnectionsResourceUri,mimeType:'text/html;profile=mcp-app',
         text:CONNECTIONS_PANEL_HTML,
         _meta:{
-          ui:{prefersBorder:true,csp:{connectDomains:[],
+          ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],
             resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
           'openai/widgetCSP':{redirect_domains:[
             'https://github.com','https://accounts.google.com',
@@ -403,7 +403,7 @@ export class McpService {
           async()=>({contents:[{
             uri:oldUri,mimeType:'text/html;profile=mcp-app',text:item.html,
             _meta:{
-              ui:{prefersBorder:true,csp:{connectDomains:[],
+              ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],
                 resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
               'openai/widgetCSP':{redirect_domains:[
                 'https://github.com','https://accounts.google.com',
@@ -427,7 +427,7 @@ export class McpService {
       async () => ({contents:[{
         uri:CONNECTIONS_PANEL_URI, mimeType:'text/html;profile=mcp-app',
         text:CONNECTIONS_PANEL_HTML,
-        _meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
+        _meta:{ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
           'openai/widgetCSP':{redirect_domains:[
             'https://github.com','https://accounts.google.com',
             ...(CONNECTIONS_PANEL_BRAND_ORIGIN ? [CONNECTIONS_PANEL_BRAND_ORIGIN] : []),
@@ -442,7 +442,7 @@ export class McpService {
       async () => ({contents:[{
         uri:CONNECTIONS_HOME_URI, mimeType:'text/html;profile=mcp-app',
         text:CONNECTIONS_HOME_HTML,
-        _meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
+        _meta:{ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],resourceDomains:[...(CONNECTIONS_PANEL_BRAND_ORIGIN?[CONNECTIONS_PANEL_BRAND_ORIGIN]:[]),'https://lh3.googleusercontent.com']}},
           'openai/widgetCSP':{redirect_domains:[
             'https://github.com','https://accounts.google.com',
             ...(CONNECTIONS_PANEL_BRAND_ORIGIN ? [CONNECTIONS_PANEL_BRAND_ORIGIN] : []),
@@ -459,7 +459,7 @@ export class McpService {
       async()=>({contents:[{
         uri:ACCOUNT_VIEW_URI,mimeType:'text/html;profile=mcp-app',
         text:ACCOUNT_VIEW_HTML,
-        _meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}},
+        _meta:{ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],resourceDomains:[]}},
           'openai/ui':{availableDisplayModes:['inline','fullscreen']}},
       }]}));
 
@@ -474,7 +474,7 @@ export class McpService {
         async()=>({contents:[{
           uri:legacy,mimeType:'text/html;profile=mcp-app',
           text:ACCOUNT_VIEW_HTML,
-          _meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}},
+          _meta:{ui:{prefersBorder:true,...(CONNECTIONS_PANEL_BRAND_ORIGIN?{domain:CONNECTIONS_PANEL_BRAND_ORIGIN}:{}),csp:{connectDomains:[],resourceDomains:[]}},
             'openai/ui':{availableDisplayModes:['inline','fullscreen']}},
         }]}));
     }

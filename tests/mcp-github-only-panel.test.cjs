@@ -114,3 +114,14 @@ test('existing MEGA and Drive remotes use read-only private inventory, never cre
  assert.match(mcp,/provider:z\.literal\('github'\)/);
  assert.match(src('src/connectors/connectors.service.ts'),/provider !== 'github'/);
 });
+
+test('all seven MCP UI resource registrations declare the configured app origin',()=>{
+ const mcp=src('src/mcp/mcp.service.ts');
+ const registrations=mcp.split('server.registerResource(').slice(1);
+ assert.equal(registrations.length,7);
+ for(const registration of registrations){
+   const resource=registration.split('server.registerTool(')[0];
+   assert.ok(resource.includes('domain:CONNECTIONS_PANEL_BRAND_ORIGIN'),
+     'Missing app domain: '+resource.slice(0,100));
+ }
+});
