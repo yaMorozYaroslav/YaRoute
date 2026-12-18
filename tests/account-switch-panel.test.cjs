@@ -5,7 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../src/connectors/connections-panel.ts'),'utf8');
 const start=source.indexOf('const switchAccountButton=');
-const end=source.indexOf("document.getElementById('nyx-account-select').addEventListener",start);
+const end=source.indexOf("document.getElementById('nyx-open-linked-login').addEventListener",start);
 assert.ok(start>0 && end>start);
 const switchScript=source.slice(start,end).replace(/^const panelAppLabel=.*;$/m,'const panelAppLabel="NestNyxDev";');
 function harness(identity,send){
@@ -17,7 +17,7 @@ function harness(identity,send){
  const messages=[];
  vm.runInNewContext(switchScript,{
   document:{getElementById:get},verifiedSessionIdentity:identity,
-  publicTenantStorage:true,window:{openai:send?{sendFollowUpMessage:send}:{}},
+  publicTenantStorage:true,sendPanelRequest:send?prompt=>send({prompt}):()=>{throw Error('Host unavailable');},
   show:(...args)=>messages.push(args),
  });
  return {get,messages};
@@ -48,9 +48,9 @@ test('host failure does not report a switch',async()=>{
 test('read-only comparison is separate from working switch',async()=>{
  const prompts=[];
  const h=harness({email:'owner@example.com'},async arg=>prompts.push(arg.prompt));
- await h.get('nyx-view-accounts').click();
- assert.match(prompts[0],/read-only combined account viewer/);
- assert.match(prompts[0],/No account switch/);
+ await h.get('nyx-view-google-accounts').click();
+ assert.match(prompts[0],/read-only NestNyxDev Connections viewer/);
+ assert.match(prompts[0],/Do not change any connection or permission/);
 });
 test('unsolicited results cannot render another panel data',()=>{
  assert.doesNotMatch(source,/if\(m\.method==='ui\/notifications\/tool-result'\)consume/);
@@ -74,7 +74,7 @@ test('full rendered panel scripts parse for Dev and Pro',()=>{
    vmPairingPanelEnabled:()=>dev,URL,JSON};
   const rendered=vm.runInNewContext(transformed+'\nCONNECTIONS_PANEL_HTML;',context);
   assert.match(rendered,/id="nyx-switch-account"/);
-  assert.match(rendered,/id="nyx-view-accounts"/);
+  if(dev)assert.match(rendered,/id="nyx-view-google-accounts"/);
   const scripts=[...rendered.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scripts.length);
   for(const [,script] of scripts)new vm.Script(script);
