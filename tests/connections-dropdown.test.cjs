@@ -56,3 +56,20 @@ test('dropdown clicks navigate and close without running any connector action',(
  quick.listeners.click();events.keydown({key:'Escape',preventDefault(){}});assert.equal(menu.hidden,true);assert.equal(quick.focused,1);
  quick.listeners.click();events.click({target:{}});assert.equal(menu.hidden,true);
 });
+
+test('account card contains only login controls and import is last in both working panels',()=>{
+ for(const html of [panel.CONNECTIONS_PANEL_HTML,panel.CONNECTIONS_HOME_HTML]){
+  assert.doesNotMatch(html,/nyx-account-select|nyx-active-identity|nyx-google-shortcut|account-picker/);
+  const card=html.slice(html.indexOf('<div id="nyx-account-bar"'),html.indexOf('<h2>Connections</h2>'));
+  assert.match(card,/id="nyx-switch-account"/);
+  assert.match(card,/id="nyx-session-user"/);
+  assert.doesNotMatch(card,/Connect Google Drive|Selected storage:/);
+  assert.ok(html.indexOf('id="nyx-import-banner"')>html.indexOf('id="nyx-github-group"'));
+  assert.ok(html.indexOf('id="nyx-import-banner"')<html.indexOf('id="message"'));
+  assert.match(html,/data-open="nyx-google-group"/);
+  assert.match(html,/data-open="nyx-import-banner"/);
+  assert.match(html,/background:light-dark\(#fff,#181c21\);color:light-dark\(#172027,#f0f4f6\)/);
+  assert.match(html,/reconcileSelectedStorage\(connections\)/);
+  assert.match(html,/Use this account/);
+ }
+});
