@@ -18,15 +18,21 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
       <div class="row">
         <label>VM label <input id="nyx-vm-label" type="text" maxlength="64" required></label>
         <label>Pairing fingerprint <input id="nyx-vm-digest" type="text" maxlength="71" pattern="sha256:[0-9a-f]{64}" autocapitalize="off" spellcheck="false" placeholder="sha256:…" required></label>
-        <label>Non-root access <select id="nyx-vm-non-root">
-          <option value="limited" selected>Limited non-root (fixed diagnostics)</option>
-          <option value="full">Full non-root (offline workspace)</option>
-          <option value="none">No non-root operations</option>
-        </select></label>
+      </div>
+      <fieldset id="nyx-vm-non-root" aria-describedby="nyx-vm-non-root-help">
+        <legend>Non-root access</legend>
+        <div style="display:grid;gap:6px">
+          <label><input id="nyx-vm-non-root-limited" name="nyx-vm-non-root" type="radio" value="limited" checked required> Limited non-root (fixed diagnostics)</label>
+          <label><input id="nyx-vm-non-root-full" name="nyx-vm-non-root" type="radio" value="full"> Full non-root (offline workspace)</label>
+          <label><input id="nyx-vm-non-root-none" name="nyx-vm-non-root" type="radio" value="none"> No non-root access (limited sudo only)</label>
+        </div>
+        <p id="nyx-vm-non-root-help" style="margin:8px 0 0">Offline means workspace commands cannot use the network. The VM stays connected to NestNyx.</p>
+      </fieldset>
+      <div class="row">
         <label><input id="nyx-vm-limited-sudo" type="checkbox"> Limited sudo (approved actions only)</label>
         <button id="nyx-vm-begin" type="submit">Start pairing</button>
       </div>
-      <p>Limited sudo can be used alone or with either non-root level. A mode does not turn on a preview or grant commands the VM has not enabled. To change a mode, disconnect and pair again.</p>
+      <p>Limited sudo can be used alone or with either non-root level. These choices do not activate previews or override the VM's permissions. To change them, disconnect and pair again.</p>
     </form>
     <p id="nyx-vm-access-status" hidden></p>
     <div class="row">
@@ -105,7 +111,8 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  const panel=document.getElementById('nyx-vm-pairing');
  if(!panel)return;
  const vmField=(name)=>document.getElementById('nyx-vm-'+name);
- const nonRoot=vmField('non-root'),sudo=vmField('limited-sudo'),accessStatus=vmField('access-status');
+ const nonRootChoices=['limited','full','none'].map(mode=>[mode,vmField('non-root-'+mode)]);
+ const sudo=vmField('limited-sudo'),accessStatus=vmField('access-status');
  const modes={legacy:'Existing pairing (diagnostics and approved actions)',limited_non_root:'Limited non-root',
   full_non_root:'Full non-root',limited_sudo:'Limited sudo',limited_non_root_and_sudo:'Limited non-root + limited sudo',
   full_non_root_and_sudo:'Full non-root + limited sudo'};
@@ -121,7 +128,8 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  });
  const idLine=vmField('pairing-id-line'),idText=vmField('pairing-id');
  const revokeSlot=vmField('revoke-slot'),confirmPanel=vmField('confirmation');
- const controls=['begin','refresh','revoke','revoke-confirm','revoke-cancel'].map(vmField);
+ const controls=['begin','refresh','revoke','revoke-confirm','revoke-cancel','limited-sudo'].map(vmField)
+  .concat(nonRootChoices.map(([,control])=>control));
  const diagnostic=vmField('diagnostic'),runDiagnostic=vmField('diagnostic-run'),refreshDiagnostic=vmField('diagnostic-refresh');
  const diagnosticStatus=vmField('diagnostic-status'),diagnosticOutput=vmField('diagnostic-output');
  const diagnosticIdLine=vmField('diagnostic-id-line'),diagnosticId=vmField('diagnostic-id');
@@ -485,9 +493,11 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    status.textContent='Enter a VM label and the sha256: fingerprint from your setup helper, not a credential.';
    return;
   }
-  const accessMode=nonRoot.value==='limited'?(sudo.checked?'limited_non_root_and_sudo':'limited_non_root'):
-    nonRoot.value==='full'?(sudo.checked?'full_non_root_and_sudo':'full_non_root'):
-    nonRoot.value==='none'&&sudo.checked?'limited_sudo':null;
+  const selected=nonRootChoices.filter(([,control])=>control.checked);
+  const nonRoot=selected.length===1 ? selected[0][0] : null;
+  const accessMode=nonRoot==='limited'?(sudo.checked?'limited_non_root_and_sudo':'limited_non_root'):
+    nonRoot==='full'?(sudo.checked?'full_non_root_and_sudo':'full_non_root'):
+    nonRoot==='none'&&sudo.checked?'limited_sudo':null;
   if(!accessMode){status.textContent='Select an access mode that can be used on this pairing.';return;}
   digest.value='';
   return operate(async()=>{
