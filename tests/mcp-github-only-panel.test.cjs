@@ -98,22 +98,6 @@ test('green add menu is accessible and provider lists stay visible when closed',
  assert.ok(panel.indexOf('id="nyx-google-group"')<panel.indexOf('id="nyx-github-group"'));
  assert.match(panel,/document\.getElementById\('nyx-github-count'\)\.textContent/);
 });
-test('existing MEGA and Drive remotes use read-only private inventory, never credential forms',()=>{
- const panel=src('src/connectors/connections-panel.ts');
- const mcp=src('src/mcp/mcp.service.ts');
- assert.match(panel,/call\('nyx_rclone_connections_list',\{\}\)/);
- assert.match(panel,/data\?\.status!=='configured_not_live_verified'/);
- assert.match(panel,/el\('strong',remote\.name\)/);
- assert.match(panel,/Connectivity: /);
- assert.match(panel,/Write access: Not tested/);
- assert.match(panel,/Test connection/);
- assert.match(panel,/nyx_rclone_connection_test_read/);
- assert.match(panel,/New Google Drive\/MEGA authorization is not enabled on this deployment/);
- assert.doesNotMatch(panel,/nyx_connection_create.{0,180}provider:.*mega/s);
- assert.doesNotMatch(panel,/type="password"/);
- assert.match(mcp,/provider:z\.literal\('github'\)/);
- assert.match(src('src/connectors/connectors.service.ts'),/provider !== 'github'/);
-});
 
 test('both Connections launchers give GitHub its own provider section and Add button',()=>{
  const {CONNECTIONS_PANEL_HTML,CONNECTIONS_HOME_HTML}=require('../dist/connectors/connections-panel');
@@ -165,4 +149,21 @@ test('both GitHub add controls reveal and focus only the dedicated local form',(
  assert.equal(get('nyx-vm-pairing').open,true);
  assert.equal(vmSummary.focused,true);
  assert.equal(get('new-github-container').hidden,true);
+});
+
+test('existing MEGA and Drive remotes use read-only private inventory, never credential forms',()=>{
+ const panel=src('src/connectors/connections-panel.ts');
+ const mcp=src('src/mcp/mcp.service.ts');
+ assert.match(panel,/call\('nyx_rclone_connections_list',\{\}\)/);
+ assert.match(panel,/data\?\.status!=='configured_not_live_verified'/);
+ assert.match(panel,/el\('strong',remote\.name\)/);
+ assert.match(panel,/Connectivity: /);
+ assert.match(panel,/Write access: Not tested/);
+ assert.match(panel,/Test connection/);
+ assert.match(panel,/nyx_rclone_connection_test_read/);
+ assert.match(panel,/New Google Drive\/MEGA authorization is not enabled on this deployment/);
+ assert.doesNotMatch(panel,/nyx_connection_create.{0,180}provider:.*mega/s);
+ assert.doesNotMatch(panel,/type="password"/);
+ assert.match(mcp,/provider:z\.literal\('github'\)/);
+ assert.match(src('src/connectors/connectors.service.ts'),/provider !== 'github'/);
 });
