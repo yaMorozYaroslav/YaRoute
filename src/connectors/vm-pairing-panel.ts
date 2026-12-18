@@ -59,6 +59,12 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
       </div>
       <p id="nyx-vm-maintenance-receipt" hidden></p>
     </section>
+    <section aria-labelledby="nyx-vm-admin-ssh-heading">
+      <h3 id="nyx-vm-admin-ssh-heading">Owner SSH · Google Cloud</h3>
+      <p>For a VM you administer in Google Cloud, open the VM list, select your project and VM, and click SSH. Use sudo only if your Google Cloud and VM account already allow it. NestNyx does not open a shell, grant permissions, or handle SSH credentials.</p>
+      <button id="nyx-vm-admin-ssh-open" type="button">Open Google Cloud VM instances</button>
+      <p id="nyx-vm-admin-ssh-help" role="status" hidden>Open <code>https://console.cloud.google.com/compute/instances</code> in your browser and select your VM.</p>
+    </section>
     <div id="nyx-vm-confirmation" hidden>
       <p id="nyx-vm-confirm-text"></p>
       <div class="row">
@@ -75,6 +81,15 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  if(!panel)return;
  const vmField=(name)=>document.getElementById('nyx-vm-'+name);
  const status=vmField('status'),form=vmField('pairing-form'),label=vmField('label'),digest=vmField('digest');
+ vmField('admin-ssh-open').addEventListener('click',async()=>{
+  const help=vmField('admin-ssh-help');
+  help.hidden=true;
+  try {
+   await request('ui/open-link',{url:'https://console.cloud.google.com/compute/instances'});
+  } catch {
+   help.hidden=false;
+  }
+ });
  const idLine=vmField('pairing-id-line'),idText=vmField('pairing-id');
  const revokeSlot=vmField('revoke-slot'),confirmPanel=vmField('confirmation');
  const controls=['begin','refresh','revoke','revoke-confirm','revoke-cancel'].map(vmField);
