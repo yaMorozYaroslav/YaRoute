@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in Dev preview worker: pair over HTTPS and run only a fixed offline diagnostic."""
+"""Opt-in Dev pairing worker with fixed offline diagnostics and read-only maintenance."""
 import argparse
 import fcntl
 import hashlib
@@ -29,6 +29,18 @@ SLOT = re.compile(r"[a-z][a-z0-9]{0,15}", re.ASCII)
 SELECTED_SLOT = None
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
 SECRET = re.compile(r"[a-f0-9]{64}", re.ASCII)
+MAINTENANCE_ACTION = "inspect_worker_service"
+ACTIVE_STATES = frozenset({
+    "active", "reloading", "inactive", "failed", "activating", "deactivating",
+    "maintenance", "refreshing", "unknown",
+})
+SUB_STATES = frozenset({
+    "start-pre", "start", "start-post", "running", "exited", "reload", "stop",
+    "stop-watchdog", "stop-sigterm", "stop-sigkill", "stop-post", "final-watchdog",
+    "final-sigterm", "final-sigkill", "failed", "dead", "dead-before-auto-restart",
+    "failed-before-auto-restart", "auto-restart", "auto-restart-queued", "cleaning",
+    "condition", "unknown",
+})
 
 
 class WorkerError(Exception):
@@ -170,7 +182,9 @@ def prepare():
 
 def request(pairing, operation, secret, body):
     validate_id(pairing)
-    if operation not in {"enroll", "heartbeat", "claim", "complete"} or not SECRET.fullmatch(secret):
+    if (operation not in {"enroll", "heartbeat", "claim", "complete",
+                          "maintenance/claim", "maintenance/complete"}
+            or not SECRET.fullmatch(secret)):
         raise WorkerError("Invalid worker operation or credential.")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     req = urllib.request.Request(
@@ -193,11 +207,18 @@ def request(pairing, operation, secret, body):
     return result
 
 
-def heartbeat(pairing, secret, passed):
-    result = request(pairing, "heartbeat", secret, {"offlineSelfTestPassed": passed})
+def heartbeat_response(pairing, secret, passed, *, maintenance_ready=False):
+    body = {"offlineSelfTestPassed": passed}
+    if maintenance_ready:
+        body["maintenanceReady"] = True
+    result = request(pairing, "heartbeat", secret, body)
     if result.get("accepted") is not True or type(result.get("canRunJobs")) is not bool:
         raise WorkerError("Heartbeat was not accepted.")
-    return result["canRunJobs"]
+    return result
+
+
+def heartbeat(pairing, secret, passed):
+    return heartbeat_response(pairing, secret, passed)["canRunJobs"]
 
 
 def run_transient(operation):
@@ -323,14 +344,94 @@ def tick(state, pending, *, validate=self_test):
     pairing, key = state["id"], state["worker"]
     passed = validate()
     allow_jobs = heartbeat(pairing, key, passed)
+    return diagnostic_tick(state, pending, passed and allow_jobs)
+
+
+def diagnostic_tick(state, pending, allowed):
+    pairing, key = state["id"], state["worker"]
     if pending is not None:
         return pending, False
-    if not passed or not allow_jobs:
+    if not allowed:
         return None, False
     claim = request(pairing, "claim", key, {})
     if set(claim) != {"job"}:
         raise WorkerError("Unexpected diagnostic claim.")
     return (None if claim["job"] is None else diagnostic(claim["job"])), True
+
+
+
+def local_maintenance_unit():
+    # The slot is a local installer setting. No broker value selects a unit.
+    if SELECTED_SLOT is None:
+        return "nyx-vm-pairing-worker.service"
+    if not SLOT.fullmatch(SELECTED_SLOT):
+        raise WorkerError("Invalid local worker slot.")
+    return f"nyx-vm-pairing-worker@{SELECTED_SLOT}.service"
+
+
+def inspect_worker_service(job):
+    if (not isinstance(job, dict) or set(job) != {"id", "operation"}
+            or job.get("operation") != MAINTENANCE_ACTION):
+        raise WorkerError("Unexpected maintenance job; not executed.")
+    ident = validate_id(job["id"])
+    unit = local_maintenance_unit()
+    receipt = {"id": ident, "activeState": "unknown", "subState": "unknown"}
+    try:
+        # Fixed read only. No shell, sudo, restart, arbitrary unit, logs, or output upload.
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "--no-pager", "show",
+             "--property=ActiveState", "--property=SubState", "--", unit],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C"}, timeout=5, check=False,
+        )
+        if result.returncode or len(result.stdout) > 1024:
+            return receipt
+        states = {}
+        for line in result.stdout.decode("ascii").splitlines():
+            name, sep, value = line.partition("=")
+            if not sep or name in states or name not in {"ActiveState", "SubState"}:
+                return receipt
+            states[name] = value
+        active, sub = states.get("ActiveState"), states.get("SubState")
+        if active in ACTIVE_STATES:
+            receipt["activeState"] = active
+        if sub in SUB_STATES:
+            receipt["subState"] = sub
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return receipt
+
+
+def running_heartbeat(state, passed, negotiated):
+    pairing, key = state["id"], state["worker"]
+    capable = passed and os.access("/usr/bin/systemctl", os.X_OK)
+    ready = bool(capable and negotiated)
+    try:
+        reply = heartbeat_response(pairing, key, passed, maintenance_ready=ready)
+    except WorkerError as error:
+        # An older server rejects the new optional property. Fall back only to
+        # an old-format read-only heartbeat, never to a maintenance claim.
+        if not ready or str(error) != "heartbeat rejected (HTTP 400).":
+            raise
+        ready = False
+        reply = heartbeat_response(pairing, key, passed)
+    offer = reply.get("maintenancePreview") is True
+    if capable and offer and not ready:
+        # First opt-in: the old-format request proved the broker supports it.
+        reply = heartbeat_response(pairing, key, True, maintenance_ready=True)
+        offer = reply.get("maintenancePreview") is True
+    return reply, bool(capable and offer)
+
+
+def maintenance_tick(state, pending, allowed):
+    if not allowed:
+        return None  # Discard a receipt if the pairing/preview is no longer authorized.
+    if pending is not None:
+        return pending
+    claim = request(state["id"], "maintenance/claim", state["worker"], {})
+    if set(claim) != {"job"}:
+        raise WorkerError("Unexpected maintenance claim.")
+    return None if claim["job"] is None else inspect_worker_service(claim["job"])
 
 
 def serve():
@@ -339,9 +440,14 @@ def serve():
         raise WorkerError("Worker must be enrolled before it can start.")
     pairing, key = state["id"], state["worker"]
     pending = None
+    maintenance_pending = None
+    maintenance_negotiated = False
     while True:
+        initial = None
         try:
-            pending, _ = tick(state, pending)
+            passed = self_test()
+            initial, maintenance_negotiated = running_heartbeat(state, passed, maintenance_negotiated)
+            pending, _ = diagnostic_tick(state, pending, passed and initial["canRunJobs"])
             if pending is not None:
                 result = request(pairing, "complete", key, pending)
                 if result.get("accepted") is not True:
@@ -353,9 +459,26 @@ def serve():
             if str(error) in ("heartbeat rejected (HTTP 401).", "heartbeat rejected (HTTP 404)."):
                 # Never claim when revoked, disabled, or disconnected.
                 pending = None
+                maintenance_pending = None
+                maintenance_negotiated = False
             print("VM pairing or diagnostic not currently available.", file=sys.stderr, flush=True)
         except (OSError, ValueError, subprocess.SubprocessError):
             print("VM pairing connection temporarily unavailable.", file=sys.stderr, flush=True)
+        if initial is not None:
+            try:
+                allowed = passed and maintenance_negotiated and initial.get("canInspectWorkerService") is True
+                maintenance_pending = maintenance_tick(state, maintenance_pending, allowed)
+                if maintenance_pending is not None:
+                    result = request(pairing, "maintenance/complete", key, maintenance_pending)
+                    if result.get("accepted") is not True:
+                        raise WorkerError("Maintenance receipt was not accepted.")
+                    maintenance_pending = None
+            except WorkerError as error:
+                if str(error).endswith(("(HTTP 401).", "(HTTP 404).", "(HTTP 409).", "(HTTP 410).")):
+                    maintenance_pending = None
+                print("Maintenance preview not currently available.", file=sys.stderr, flush=True)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                print("Maintenance connection temporarily unavailable.", file=sys.stderr, flush=True)
         time.sleep(20)
 
 

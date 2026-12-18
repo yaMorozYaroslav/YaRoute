@@ -23,7 +23,7 @@ test('optional pairing: owner isolation, expiry, atomic use, heartbeat and revok
     let enabled = false;
     class TestModule {}
     Module({controllers:[VmPairingsController],
-      providers:[{provide:VmPairingsService,useValue:{enabled:()=>enabled,diagnosticsEnabled:()=>false,vmPairings:()=>vm}}]})(TestModule);
+      providers:[{provide:VmPairingsService,useValue:{enabled:()=>enabled,diagnosticsEnabled:()=>false,maintenanceEnabled:()=>false,vmPairings:()=>vm}}]})(TestModule);
     app = await NestFactory.create(TestModule,{logger:false});
     await app.listen(0,'127.0.0.1');
     const base = (await app.getUrl()) + '/vm-pairing-worker';

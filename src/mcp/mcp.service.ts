@@ -127,7 +127,12 @@ export class McpService {
       server.registerTool('nyx_vm_pairing_status', {
         description: 'Read this account’s optional paired VM status. This preview does not grant shell access.',
         annotations: { readOnlyHint:true },
-      }, async () => this.safeTool(() => vmPairings.vmPairings().status(this.connectorOwner())));
+      }, async () => this.safeTool(async () => {
+        const owner=this.connectorOwner();
+        const status=await vmPairings.vmPairings().status(owner);
+        if (!vmPairings.maintenanceEnabled() || status.status!=='ready' || !('id' in status) || !status.id) return status;
+        return {...status,canInspectWorkerService:await vmPairings.vmMaintenance().canInspect(owner,status.id)};
+      }));
       server.registerTool('nyx_vm_pairing_revoke', {
         description: 'Revoke the specified current VM pairing for this authenticated account. A stale ID will not revoke a replacement.',
         _meta: {ui:{visibility:['app']}},
@@ -151,6 +156,44 @@ export class McpService {
       }, async ({id}) => this.safeTool(async () =>
         (await vmPairings.vmDiagnostics().status(this.connectorOwner(),id)) ??
         {id,status:'unavailable'}));
+    }
+
+    if (stagingOwner && vmPairings?.maintenanceEnabled()) {
+      const reqSchema=z.object({expectedPairingId:z.uuid()}).strict();
+      const decisionSchema=z.object({id:z.uuid(),expectedPairingId:z.uuid()}).strict();
+      const maintenance=vmPairings.vmMaintenance();
+      server.registerTool('nyx_vm_maintenance_prepare',{
+        description:'On explicit request, prepare an owner approval for the fixed, read-only paired worker service inspection. This cannot approve or run the action.',
+        inputSchema:reqSchema,
+        annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+      },async ({expectedPairingId})=>this.safeTool(async ()=>
+        (await maintenance.prepare(this.connectorOwner(),expectedPairingId)) ??
+        {pairingId:expectedPairingId,status:'unavailable'}));
+      server.registerTool('nyx_vm_maintenance_current',{
+        description:'Read the most recent inspection approval for the displayed paired VM.',
+        inputSchema:reqSchema,
+        annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+      },async ({expectedPairingId})=>this.safeTool(async ()=>
+        (await maintenance.current(this.connectorOwner(),expectedPairingId)) ??
+        {pairingId:expectedPairingId,status:'unavailable'}));
+      server.registerTool('nyx_vm_maintenance_status',{
+        description:'Read this authenticated VM owner’s fixed service inspection approval or receipt.',
+        inputSchema:z.object({id:z.uuid()}).strict(),
+        annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+      },async ({id})=>this.safeTool(async ()=>
+        (await maintenance.read(this.connectorOwner(),id)) ?? {id,status:'unavailable'}));
+      for (const [action,approved] of [['approve',true],['deny',false]] as const) {
+        server.registerTool('nyx_vm_maintenance_'+action,{
+          description:approved ?
+            'Confirm this exact in-panel owner approval for one fixed read-only service inspection. Never call without the owner clicking Approve.' :
+            'Confirm this exact in-panel owner denial. The requested inspection cannot run.',
+          inputSchema:decisionSchema,
+          _meta:{ui:{visibility:['app']}},
+          annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+        },async ({id,expectedPairingId})=>this.safeTool(async ()=>
+          (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved)) ??
+          {id,pairingId:expectedPairingId,status:'unavailable'}));
+      }
     }
 
     const dotDevShell = this.dotDevShell;

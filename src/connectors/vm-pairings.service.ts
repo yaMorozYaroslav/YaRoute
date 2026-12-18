@@ -4,6 +4,7 @@ import { VmPairings } from './vm-pairings';
 import { VmDiagnosticJobs } from './vm-diagnostic-jobs';
 import { VmPairingRetention } from './vm-pairing-retention';
 import { VmStagingAccess } from './vm-staging-access';
+import { VmMaintenanceApprovals } from './vm-maintenance-approvals';
 
 @Injectable()
 export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
@@ -11,6 +12,7 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
   private retention?: VmPairingRetention;
   private pairings?: VmPairings;
   private diagnostics?: VmDiagnosticJobs;
+  private maintenance?: VmMaintenanceApprovals;
   private access = VmStagingAccess.parse();
 
   async onModuleInit() {
@@ -32,6 +34,11 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
       await diagnostics.initialize();
       this.diagnostics = diagnostics;
     }
+    if (process.env.NYX_VM_MAINTENANCE_PREVIEW === 'true') {
+      const maintenance = new VmMaintenanceApprovals(this.pool,this.access);
+      await maintenance.initialize();
+      this.maintenance = maintenance;
+    }
     await pairings.revokeRemovedStagingOwners();
     const retention = new VmPairingRetention(this.pool,new Logger(VmPairingRetention.name));
     await retention.initialize();
@@ -49,6 +56,11 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
   vmDiagnostics() {
     if (!this.diagnostics) throw new Error('VM_DIAGNOSTICS_PREVIEW_UNAVAILABLE');
     return this.diagnostics;
+  }
+  maintenanceEnabled() { return this.maintenance !== undefined; }
+  vmMaintenance() {
+    if (!this.maintenance) throw new Error('VM_MAINTENANCE_PREVIEW_UNAVAILABLE');
+    return this.maintenance;
   }
   async onModuleDestroy() {
     await this.retention?.stop();
