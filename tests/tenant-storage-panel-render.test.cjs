@@ -5,7 +5,10 @@ const {CONNECTIONS_PANEL_HTML}=require('../dist/connectors/connections-panel');
 
 test('an active MEGA connection with writes enabled does not hide either provider',async()=>{
  const script=CONNECTIONS_PANEL_HTML.match(/<script>([\s\S]*?)<\/script>/)[1];
- const definitions=script.slice(script.indexOf('function updateAccountSelector('),script.indexOf('async function refreshOwnerLink('))+
+ const start=script.indexOf('function reconcileSelectedStorage(');
+ const end=script.indexOf('async function refreshOwnerLink(',start);
+ assert.ok(start>=0&&end>start,'storage rendering must exist');
+ const definitions=script.slice(start,end)+
    script.slice(script.indexOf('async function refreshTenantStorage('),script.indexOf('function render(connections)'));
  const buttons=[],nodes=new Map();
  function el(tag,text=''){
