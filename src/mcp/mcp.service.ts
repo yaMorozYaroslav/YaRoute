@@ -169,6 +169,13 @@ export class McpService {
       },async ({expectedPairingId})=>this.safeTool(async ()=>
         (await maintenance.prepare(this.connectorOwner(),expectedPairingId)) ??
         {pairingId:expectedPairingId,status:'unavailable'}));
+      if (maintenance.dockerStartEnabled) server.registerTool('nyx_vm_prepare_docker_start',{
+        description:'On explicit request, propose one start of docker.service if stopped on the exact paired VM. Does not approve or execute it.',
+        inputSchema:reqSchema,
+        annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+      },async ({expectedPairingId})=>this.safeTool(async ()=>
+        (await maintenance.prepare(this.connectorOwner(),expectedPairingId,'start_docker_service')) ??
+        {pairingId:expectedPairingId,status:'unavailable'}));
       server.registerTool('nyx_vm_maintenance_current',{
         description:'Read the most recent inspection approval for the displayed paired VM.',
         inputSchema:reqSchema,
@@ -185,13 +192,13 @@ export class McpService {
       for (const [action,approved] of [['approve',true],['deny',false]] as const) {
         server.registerTool('nyx_vm_maintenance_'+action,{
           description:approved ?
-            'Confirm this exact in-panel owner approval for one fixed read-only service inspection. Never call without the owner clicking Approve.' :
+            'Confirm the displayed maintenance approval. A Docker start additionally requires a proof produced independently by the VM owner.' :
             'Confirm this exact in-panel owner denial. The requested inspection cannot run.',
-          inputSchema:decisionSchema,
+          inputSchema:decisionSchema.extend({proof:z.string().regex(/^[a-f0-9]{64}$/).optional()}),
           _meta:{ui:{visibility:['app']}},
           annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
-        },async ({id,expectedPairingId})=>this.safeTool(async ()=>
-          (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved)) ??
+        },async ({id,expectedPairingId,proof})=>this.safeTool(async ()=>
+          (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved,proof)) ??
           {id,pairingId:expectedPairingId,status:'unavailable'}));
       }
     }

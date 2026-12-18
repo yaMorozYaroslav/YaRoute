@@ -49,7 +49,8 @@ export class VmPairingsController {
     const canInspectWorkerService=await this.service.vmMaintenance().workerCapability(id,credential,
       ready && input.data.maintenanceReady===true);
     return {...base,...(ready ? {maintenancePreview:true} : {}),
-      ...(canInspectWorkerService ? {canInspectWorkerService:true} : {})};
+      ...(canInspectWorkerService ? {canInspectWorkerService:true} : {}),
+      ...(canInspectWorkerService && this.service.vmMaintenance().dockerStartEnabled ? {dockerStartPreview:true} : {})};
   }
 
   @Post(':id/claim')
@@ -83,8 +84,9 @@ export class VmPairingsController {
   async claimMaintenance(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
     if (!this.service.maintenanceEnabled()) throw new NotFoundException();
     const credential=this.credential(authorization);
-    if (!claim.safeParse(body).success) throw new UnauthorizedException();
-    const result=await this.service.vmMaintenance().claim(id,credential);
+    const input=z.object({dockerStartReady:z.literal(true).optional()}).strict().safeParse(body);
+    if (!input.success) throw new UnauthorizedException();
+    const result=await this.service.vmMaintenance().claim(id,credential,input.data.dockerStartReady===true);
     if (!result) throw new UnauthorizedException();
     return result;
   }

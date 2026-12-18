@@ -89,8 +89,8 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
       assert.equal((await worker(pair,'enroll',{workerCredentialDigest:sha(credential)},proof)).status,200);
       return pair;
     };
-    const claim=async (pair,job)=>{
-      const response=await worker(pair,'maintenance/claim');
+    const claim=async (pair,job,options={})=>{
+      const response=await worker(pair,'maintenance/claim',options);
       assert.equal(response.status,200,await (response.status===200?'':response.clone().text()));
       assert.deepEqual(await response.json(),{job});
     };
@@ -177,6 +177,28 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.equal((await read(alice,stalled.id)).status,'indeterminate');
     assert.equal((await worker(a,'maintenance/complete',{...receipt,id:stalled.id})).status,401);
     await claim(a,null);
+
+    const dockerPrepare=(user,pair)=>checked(user,'nyx_vm_prepare_docker_start',{expectedPairingId:pair.id});
+    assert.ok(!(await tools(alice)).some(tool=>tool.name==='nyx_vm_prepare_docker_start'));
+    maintenance.dockerStartEnabled=true;
+    const docker=await dockerPrepare(alice,a);
+    assert.equal(docker.operation,'start_docker_service');
+    assert.equal(docker.status,'awaiting_approval');
+    assert.equal((await prepare(alice,a)).status,'unavailable');
+    assert.equal((await decide(alice,'approve',docker,a)).status,'awaiting_approval');
+    await claim(a,null);
+    const proof=secret(); // An opaque transport test. Python tests check cryptographic validity.
+    const authorize=(user)=>checked(user,'nyx_vm_maintenance_approve',{id:docker.id,expectedPairingId:a.id,proof});
+    assert.equal((await authorize(bob)).status,'unavailable');
+    assert.equal((await authorize(alice)).status,'pending');
+    assert.doesNotMatch(JSON.stringify(await read(alice,docker.id)),new RegExp(proof));
+    await claim(b,null);
+    await claim(a,null); // An old worker must never claim a Docker action.
+    await claim(a,{id:docker.id,operation:'start_docker_service',proof,expiresAt:docker.expiresAt},{dockerStartReady:true});
+    await claim(a,null);
+    assert.equal((await worker(a,'maintenance/complete',{...receipt,id:docker.id})).status,200);
+    assert.equal((await read(alice,docker.id)).operation,'start_docker_service');
+    assert.equal((await read(alice,docker.id)).status,'complete');
 
     const replacementRequest=await prepare(alice,a);
     await decide(alice,'approve',replacementRequest,a);
