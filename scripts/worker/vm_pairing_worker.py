@@ -577,57 +577,127 @@ def maintenance_tick(state, pending, allowed, docker_offered=False, named_offere
 
 
 WORKSPACE_PROBE = r"""
-import errno, os, socket, sys
-if not os.geteuid() or os.geteuid() != int(sys.argv[1]) or os.getcwd() != '/work':
-    raise SystemExit(1)
+import errno, os, socket, stat, sys
+
+def require(condition, label):
+    if not condition:
+        raise SystemExit('FAIL: ' + label)
+
+uid, gid, host_run = map(int, sys.argv[1:4])
+require(uid != 0 and os.getuid() == os.geteuid() == uid, 'dedicated non-root UID')
+require(gid != 0 and os.getgid() == os.getegid() == gid, 'dedicated non-root GID')
+require(set(os.getgroups()) <= {gid}, 'no extra groups')
+require(os.getcwd() == '/work', 'working directory')
+with open('/proc/self/status') as handle:
+    status = dict(line.split(':', 1) for line in handle if ':' in line)
+require(status.get('NoNewPrivs', '').strip() == '1', 'no new privileges')
+for field in ('CapEff', 'CapPrm', 'CapBnd', 'CapAmb'):
+    require(int(status.get(field, '1').strip(), 16) == 0, field + ' is not empty')
+require(status.get('Seccomp', '').strip() == '2', 'syscall filter active')
+with open('/proc/self/mountinfo') as handle:
+    mounts = [line.split() for line in handle]
+def mount_at(path):
+    selected = [line for line in mounts if line[4] == path]
+    require(len(selected) == 1, path + ' mount count: ' + str(len(selected)))
+    return selected[0]
+devices = set()
+for path in ('/run', '/etc', '/var', '/work', '/tmp'):
+    mount = mount_at(path)
+    fstype = mount[mount.index('-')+1]
+    require(mount[3] == '/' and fstype == 'tmpfs',
+            path + ' must be its own tmpfs; observed type=' + fstype)
+    device = os.stat(path).st_dev
+    require(device not in devices and device not in (host_run, os.stat('/').st_dev),
+            path + ' shares an unexpected filesystem')
+    devices.add(device)
+    flags = set(mount[5].split(','))
+    if path in ('/etc', '/var'):
+        require({'ro', 'nosuid', 'nodev', 'noexec'} <= flags, path + ' mount flags')
+    if path in ('/work', '/tmp'):
+        require({'rw', 'nosuid', 'nodev'} <= flags, path + ' scratch flags')
+for path in ('/etc', '/var'):
+    require(stat.S_IMODE(os.stat(path).st_mode) == 0, path + ' mount must be mode 000')
 for path in ('/home', '/root', '/etc', '/var', '/run/docker.sock', '/run/credentials',
              '/var/lib/nyx-vm-worker-slots', '/var/lib/nyx-vm-pairing-slots', '/usr/local'):
-    if os.access(path, os.R_OK):
-        raise SystemExit(1)
-for factory in (lambda: socket.socket(socket.AF_INET),lambda: socket.socket(socket.AF_INET6),
-                lambda: socket.socket(socket.AF_UNIX),socket.socketpair):
+    require(not os.access(path, os.R_OK) and not os.access(path, os.X_OK), path + ' accessible')
+for path in ('/run/systemd/private', '/run/systemd/journal/socket',
+             '/run/systemd/journal/stdout', '/run/dbus/system_bus_socket'):
+    require(not os.path.lexists(path), path + ' exposed')
+for label, make in (
+    ('IPv4', lambda: socket.socket(socket.AF_INET)),
+    ('IPv6', lambda: socket.socket(socket.AF_INET6)),
+    ('Unix', lambda: socket.socket(socket.AF_UNIX)),
+    ('socketpair', socket.socketpair),
+):
     try:
-        obj=factory()
+        sockets = make()
     except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EACCES):
-            raise SystemExit(1)
+        require(exc.errno in (errno.EACCES, errno.EPERM), label + ' filter error')
     else:
-        obj.close() if hasattr(obj, 'close') else [sock.close() for sock in obj]
-        raise SystemExit(1)
-with open('/work/preflight','x') as out:
-    out.write('ephemeral')
-print('NYX_WORKSPACE_ISOLATION_OK')
+        for fd in sockets if isinstance(sockets, tuple) else (sockets,):
+            fd.close()
+        require(False, label + ' socket allowed')
+for path in ('/work/nyx-preflight', '/tmp/nyx-preflight'):
+    with open(path, 'x') as out:
+        out.write('ephemeral')
+    os.unlink(path)
+if sys.argv[4:] == ['execute']:
+    os.execve('/usr/bin/bash', ['/usr/bin/bash', '--noprofile', '--norc', '-s'], os.environ)
+require(sys.argv[4:] == ['probe'], 'invalid workspace operation')
+print('NYX_WORKSPACE_ISOLATION_OK', flush=True)
 """
 
 
-def local_workspace_root():
+def workspace_runtime(require_opt_in=True):
     if not SELECTED_SLOT or os.geteuid() != 0:
         raise WorkerError("Workspace pilot requires a named owner slot.")
     state_path()
-    marker = (STATE / "workspace-preview").lstat()
-    if not stat.S_ISREG(marker.st_mode) or marker.st_uid != 0 or stat.S_IMODE(marker.st_mode) != 0o600 or marker.st_size:
-        raise WorkerError("Workspace pilot is not opted in locally.")
-    root = STATE / "workspace-root"
-    private_directory(root, 0, 0o755, 0)
-    required_dirs = {"usr", "work", "tmp", "proc", "dev", "run"}
-    links = {"bin":"usr/bin", "lib":"usr/lib", "lib64":"usr/lib64"}
-    if {p.name for p in root.iterdir()} != required_dirs | set(links):
-        raise WorkerError("Unexpected workspace root layout.")
-    for name in required_dirs:
-        private_directory(root/name, 0, 0o755, 0)
-        if any((root/name).iterdir()):
-            raise WorkerError("Workspace root base must be empty.")
-    for name, target in links.items():
-        item = root/name
-        info=item.lstat()
-        if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or os.readlink(item) != target:
-            raise WorkerError("Unexpected workspace system link.")
-    return root
+    if require_opt_in:
+        marker = (STATE / "workspace-preview").lstat()
+        if (not stat.S_ISREG(marker.st_mode) or marker.st_uid != 0 or marker.st_gid != 0
+                or stat.S_IMODE(marker.st_mode) != 0o600 or marker.st_size):
+            raise WorkerError("Workspace pilot is not opted in locally.")
+    runtime = Path("/run") / ("nyx-vm-workspace-" + SELECTED_SLOT)
+    private_directory(runtime, 0, 0o700, 0)
+    return runtime
 
 
-def workspace_process(command=None):
-    root=local_workspace_root()
-    user=worker_identity()
+def workspace_process(command=None, *, require_opt_in=True):
+    runtime = workspace_runtime(require_opt_in=require_opt_in)
+    user = worker_identity()
+    with tempfile.TemporaryDirectory(prefix="job-", dir=runtime) as stage:
+        # Keep the stage itself 0700. The namespace root inode must be
+        # searchable inside the chroot, not from the surrounding host.
+        root = Path(stage) / "root"
+        root.mkdir()
+        root.chmod(0o755)
+        for name in ("usr", "work", "tmp", "proc", "dev", "run"):
+            entry = root / name
+            entry.mkdir()
+            entry.chmod(0o755)
+        for name in ("bin", "lib", "lib64"):
+            (root / name).symlink_to("usr/" + name)
+        return run_workspace_unit(root,user,command)
+
+
+def workspace_self_test():
+    for _ in range(2):
+        code,out,err = workspace_process(require_opt_in=False)
+        if (code,out,err) != (0,b"NYX_WORKSPACE_ISOLATION_OK\n",b""):
+            print(f"Workspace isolation failed (exit {code}).",file=sys.stderr)
+            # Fixed local probe messages only; never stream services or credentials.
+            if err.startswith(b"FAIL: "):
+                print(err.decode("utf-8","replace").splitlines()[0][:200],file=sys.stderr)
+            return 1
+    code,out,err = workspace_process("printf 'NYX_GUARDED_BASH_OK\\n'", require_opt_in=False)
+    if (code,out,err) != (0,b"NYX_GUARDED_BASH_OK\n",b""):
+        print(f"Guarded Bash check failed (exit {code}).",file=sys.stderr)
+        return 1
+    print("PASS: two isolation probes and a guarded Bash command. Pairing and feature flags unchanged.")
+    return 0
+
+
+def run_workspace_unit(root,user,command):
     unit="nyx-workspace-"+str(uuid4())+".service"
     argv=["/usr/bin/systemd-run","--quiet","--wait","--pipe","--collect",f"--unit={unit}",
           "--property=Type=exec","--property=RuntimeMaxSec=12","--property=TimeoutStopSec=3",
@@ -636,9 +706,10 @@ def workspace_process(command=None):
           f"--property=User={user.pw_uid}",f"--property=Group={user.pw_gid}",
           f"--property=RootDirectory={root}","--property=WorkingDirectory=/work",
           "--property=BindReadOnlyPaths=/usr:/usr:norbind", "--property=MountAPIVFS=yes",
-          "--property=TemporaryFileSystem=/work:rw,nosuid,nodev,size=16M,mode=1777 /tmp:rw,nosuid,nodev,size=4M,mode=1777",
-          "--property=InaccessiblePaths=-+/usr/local -+/run", "--property=ProtectSystem=strict",
-          "--property=ReadWritePaths=+/work +/tmp",
+          # systemd 255 gives ReadWritePaths priority over tmpfs at the same path.
+          "--property=TemporaryFileSystem=/work:rw,nosuid,nodev,size=16M,mode=1777 /tmp:rw,nosuid,nodev,size=4M,mode=1777"
+          " /etc:ro,nosuid,nodev,noexec,size=1M,mode=000 /var:ro,nosuid,nodev,noexec,size=1M,mode=000",
+          "--property=InaccessiblePaths=-+/usr/local", "--property=ProtectSystem=strict",
           "--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=",
           "--property=PrivateNetwork=yes","--property=PrivateIPC=yes","--property=PrivateDevices=yes",
           "--property=ProtectHome=yes","--property=ProtectProc=invisible","--property=ProcSubset=pid",
@@ -647,8 +718,10 @@ def workspace_process(command=None):
           "--property=SystemCallArchitectures=native","--property=SystemCallErrorNumber=EPERM",
           "--property=SystemCallFilter=~socket socketpair io_uring_setup io_uring_enter io_uring_register ptrace process_vm_readv process_vm_writev bpf perf_event_open keyctl add_key request_key pidfd_getfd",
           "--","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","HOME=/work","TMPDIR=/tmp"]
-    argv += (["/usr/bin/python3","-I","-c",WORKSPACE_PROBE,str(user.pw_uid)] if command is None else
-             ["/usr/bin/bash","--noprofile","--norc","-s"])
+    # The same guard runs inside the actual execution unit, before any
+    # caller-provided bytes reach Bash. Separate readiness is not a bypass.
+    argv += ["/usr/bin/python3","-I","-c",WORKSPACE_PROBE,str(user.pw_uid),
+             str(user.pw_gid),str(os.stat("/run").st_dev),"probe" if command is None else "execute"]
     env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
     # Send command on stdin, not via argv, unit properties or logs. Always drain and cap both outputs.
     with tempfile.TemporaryFile() as inp:
@@ -793,6 +866,7 @@ def main():
     enroll_cli.add_argument("pairing_id")
     sub.add_parser("serve")
     sub.add_parser("_offline-self-test")
+    sub.add_parser("workspace-self-test")
     args = parser.parse_args()
     try:
         if args.slot is not None:
@@ -808,6 +882,8 @@ def main():
     try:
         if args.action == "serve":
             serve()
+        elif args.action == "workspace-self-test":
+            return workspace_self_test()
         elif args.action == "provision":
             provision()
             print("Named worker slot provisioned; no credentials generated and no service started.")
