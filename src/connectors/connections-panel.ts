@@ -12,10 +12,11 @@ const connectionsIsDev = process.env.NYX_DEPLOYMENT_MODE === 'public' ||
   process.env.NYX_PUBLIC_URL === 'https://dev-nest-nyx-0df80c227630.herokuapp.com';
 const connectionsKind = connectionsIsDev ? 'dev' : 'pro';
 const vmPairingEnabled = vmPairingPanelEnabled();
-const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connections/v19.html';
-const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v19.html';
-export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v19.html','/v20.html') : legacyConnectionsPanelUri;
-export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v19.html','/v20.html') : legacyConnectionsHomeUri;
+const vmAddChoice = '<button type="button" data-open="nyx-vm-pairing">🖥️ Connect VM<small>Pair your own worker</small></button>';
+const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connections/v16.html';
+const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
+export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v17.html') : legacyConnectionsPanelUri;
+export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v17.html') : legacyConnectionsHomeUri;
 export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyx Dev · Connections' : '🟣 NestNyx Pro · Connections';
 export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyx Dev · Home' : '🏠 NestNyx Pro · Home';
 // Public users connect only their own storage; never show the operator's
@@ -220,7 +221,7 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
 <button type="button" data-open="nyx-rclone-group" ${publicTenantStorage ? 'hidden' : ''}>🧰 Existing Rclone<small>View private configuration metadata</small></button>
 <button type="button" id="nyx-import-all" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
 <button type="button" data-open="nyx-other-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
-${vmPairingEnabled ? '<button type="button" data-open="nyx-vm-pairing">🖥️ Connect VM<small>Pair your own worker</small></button>' : ''}
+${vmPairingEnabled ? vmAddChoice : ''}
 </div>
 <p class="muted">${publicTenantStorage ? (publicMegaOnly ? (megaMutationEnabled ? 'Sign in with Google to NestNyx first. Your MEGA starts with listing access; you can separately request move/rename and delete-to-trash permissions and reauthorize credentials. Live writes require a disposable-file test.' : 'Sign in with Google to NestNyx first, then connect your own read-only MEGA account.') + ' The operator\'s private Rclone is inaccessible to public tenants.' : (megaMutationEnabled ? 'Connect your own Google Drive (read-only pilot) or MEGA (read-only initially, with separately gated move/trash permissions).' : 'Connect your own read-only Google Drive or MEGA storage.') + ' Other users and private legacy remotes remain inaccessible.') : 'Multi-user storage onboarding requires a separate isolated public deployment.'} Never enter credentials in ChatGPT.</p>
 </section>
@@ -1231,9 +1232,9 @@ export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
 /** Serve optional controls only in the authenticated staging owner's resource. */
 export function ownerConnectionsResources(fullVmPanel: boolean) {
   const panelHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_PANEL_HTML :
-    CONNECTIONS_PANEL_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_PANEL_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'').replace(vmAddChoice,'');
   const homeHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_HOME_HTML :
-    CONNECTIONS_HOME_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_HOME_HTML.replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'').replace(vmAddChoice,'');
   return {
     CONNECTIONS_PANEL_URI:fullVmPanel ? CONNECTIONS_PANEL_URI : legacyConnectionsPanelUri,
     CONNECTIONS_PANEL_HTML:panelHtml,
