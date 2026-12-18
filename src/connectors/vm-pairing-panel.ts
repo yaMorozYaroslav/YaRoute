@@ -10,7 +10,7 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
 <details class="nyx-provider-group" id="nyx-vm-pairing">
   <summary>🖥️ Connect VM <span class="nyx-provider-count">Optional · Dev preview</span></summary>
   <div class="nyx-provider-list">
-    <p>Connect your own VM only if you want to test the NestNyx connection. Dot and inbound SSH are not required. This preview does not grant Bash access.</p>
+    <p>Connect your own VM only if you want to test the NestNyx connection. Dot and inbound SSH are not required. Nyx runs allowed work in the background. This panel does not open a terminal.</p>
     <p id="nyx-vm-status" role="status" aria-live="polite">Open to check this account's VM pairing.</p>
     <p id="nyx-vm-pairing-id-line" hidden>Pairing ID (not a secret): <code id="nyx-vm-pairing-id"></code></p>
     <form id="nyx-vm-pairing-form" autocomplete="off" hidden>
@@ -18,9 +18,17 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
       <div class="row">
         <label>VM label <input id="nyx-vm-label" type="text" maxlength="64" required></label>
         <label>Pairing fingerprint <input id="nyx-vm-digest" type="text" maxlength="71" pattern="sha256:[0-9a-f]{64}" autocapitalize="off" spellcheck="false" placeholder="sha256:…" required></label>
+        <label>Non-root access <select id="nyx-vm-non-root">
+          <option value="limited" selected>Limited non-root (fixed diagnostics)</option>
+          <option value="full">Full non-root (offline workspace)</option>
+          <option value="none">No non-root operations</option>
+        </select></label>
+        <label><input id="nyx-vm-limited-sudo" type="checkbox"> Limited sudo (approved actions only)</label>
         <button id="nyx-vm-begin" type="submit">Start pairing</button>
       </div>
+      <p>Limited sudo can be used alone or with either non-root level. A mode does not turn on a preview or grant commands the VM has not enabled. To change a mode, disconnect and pair again.</p>
     </form>
+    <p id="nyx-vm-access-status" hidden></p>
     <div class="row">
       <button id="nyx-vm-refresh" type="button">Refresh VM status</button>
       <span id="nyx-vm-revoke-slot" hidden><button id="nyx-vm-revoke" type="button">Disconnect VM</button></span>
@@ -97,6 +105,10 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  const panel=document.getElementById('nyx-vm-pairing');
  if(!panel)return;
  const vmField=(name)=>document.getElementById('nyx-vm-'+name);
+ const nonRoot=vmField('non-root'),sudo=vmField('limited-sudo'),accessStatus=vmField('access-status');
+ const modes={legacy:'Existing pairing (diagnostics and approved actions)',limited_non_root:'Limited non-root',
+  full_non_root:'Full non-root',limited_sudo:'Limited sudo',limited_non_root_and_sudo:'Limited non-root + limited sudo',
+  full_non_root_and_sudo:'Full non-root + limited sudo'};
  const status=vmField('status'),form=vmField('pairing-form'),label=vmField('label'),digest=vmField('digest');
  vmField('admin-ssh-open').addEventListener('click',async()=>{
   const help=vmField('admin-ssh-help');
@@ -415,7 +427,7 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   if(!next||!Object.hasOwn(messages,next.status)||
      (activeStates.includes(next.status)&&(!uuid.test(next.id||'')||typeof next.label!=='string'))){
    current=null;form.hidden=true;idLine.hidden=true;revokeSlot.hidden=true;
-   idText.textContent='';
+   idText.textContent='';accessStatus.hidden=true;accessStatus.textContent='';
    status.textContent='VM pairing status is unavailable. Try Refresh VM status.';
    renderDiagnostic();
    renderInspection();
@@ -423,6 +435,10 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   }
   if(inspection?.pairingId!==next.id){inspection=null;inspectionFault=false;}
   current=next;
+  accessStatus.hidden=!Object.hasOwn(modes,next.accessMode||'');
+  accessStatus.textContent=accessStatus.hidden?'':modes[next.accessMode]+
+    (['full_non_root','full_non_root_and_sudo'].includes(next.accessMode)?(next.canRunWorkspace===true?
+      ': offline workspace ready.':': workspace unavailable until the preview and VM isolation checks pass.'):'');
   status.textContent=(typeof next.label==='string'?next.label+': ':'')+messages[next.status];
   form.hidden=!['not_paired','expired','revoked'].includes(next.status);
   revokeSlot.hidden=!activeStates.includes(next.status);
@@ -469,9 +485,13 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    status.textContent='Enter a VM label and the sha256: fingerprint from your setup helper, not a credential.';
    return;
   }
+  const accessMode=nonRoot.value==='limited'?(sudo.checked?'limited_non_root_and_sudo':'limited_non_root'):
+    nonRoot.value==='full'?(sudo.checked?'full_non_root_and_sudo':'full_non_root'):
+    nonRoot.value==='none'&&sudo.checked?'limited_sudo':null;
+  if(!accessMode){status.textContent='Select an access mode that can be used on this pairing.';return;}
   digest.value='';
   return operate(async()=>{
-   render(await call('nyx_vm_pairing_begin',{label:name,enrollmentDigest:proof[1]}));
+   render(await call('nyx_vm_pairing_begin',{label:name,enrollmentDigest:proof[1],accessMode}));
    label.value='';
   },()=>{
    render(null);

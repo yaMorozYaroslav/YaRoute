@@ -84,7 +84,7 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
       ...(ready===undefined?{}:{maintenanceReady:ready})});
     const enroll=async (owner)=>{
       const proof=secret(); const credential=secret();
-      const p=await pairs.begin(owner,'Local test VM',sha(proof));
+      const p=await pairs.begin(owner,'Local test VM',sha(proof),'limited_sudo');
       const pair={id:p.id,credential};
       assert.equal((await worker(pair,'enroll',{workerCredentialDigest:sha(credential)},proof)).status,200);
       return pair;

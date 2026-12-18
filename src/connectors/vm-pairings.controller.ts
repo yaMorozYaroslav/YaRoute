@@ -1,6 +1,7 @@
 import { Body, Controller, Header, Headers, HttpCode, NotFoundException, Param, Post, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
 import { Public } from '../common/public.decorator';
+import { allowsDiagnostics, allowsLimitedSudo, allowsWorkspace } from './vm-access-modes';
 import { VmPairingsService } from './vm-pairings.service';
 import { ACTIVE_STATES, SUB_STATES, ownerActionCatalog } from './vm-maintenance-approvals';
 
@@ -40,15 +41,15 @@ export class VmPairingsController {
   async heartbeat(@Param('id') id: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
     const credential = this.credential(authorization);
     const input = heartbeat.safeParse(body);
-    if (!input.success || !await this.service.vmPairings().heartbeat(id,credential,input.data.offlineSelfTestPassed)) {
-      throw new UnauthorizedException();
-    }
+    if (!input.success) throw new UnauthorizedException();
+    const mode=await this.service.vmPairings().heartbeat(id,credential,input.data.offlineSelfTestPassed);
+    if (!mode) throw new UnauthorizedException();
     const ready=input.data.offlineSelfTestPassed;
-    const workspace=this.service.workspaceEnabled?.()===true;
+    const workspace=allowsWorkspace(mode) && this.service.workspaceEnabled?.()===true;
     if (workspace) await this.service.vmWorkspace().readiness(id,credential,ready&&input.data.workspaceReady===true);
-    const base={accepted:true,canRunJobs:ready && this.service.diagnosticsEnabled(),
+    const base={accepted:true,canRunJobs:ready && allowsDiagnostics(mode) && this.service.diagnosticsEnabled(),
       ...(workspace&&ready ? {workspacePreview:true} : {})};
-    if (!this.service.maintenanceEnabled()) return base;
+    if (!allowsLimitedSudo(mode) || !this.service.maintenanceEnabled()) return base;
     const canInspectWorkerService=await this.service.vmMaintenance().workerCapability(id,credential,
       ready && input.data.maintenanceReady===true);
     return {...base,...(ready ? {maintenancePreview:true} : {}),

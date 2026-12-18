@@ -1,3 +1,4 @@
+import { allowsWorkspace, VM_ACCESS_MODES } from '../connectors/vm-access-modes';
 import { DotDevShell, shellInput } from './dot-dev-shell';
 import { DotHostnameBridge } from './dot-hostname-bridge';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -119,21 +120,25 @@ export class McpService {
       ownerConnectionsResources(stagingOwner);
     if (vmPairings && stagingOwner) {
       server.registerTool('nyx_vm_pairing_begin', {
-        description: 'Optional Connect VM preview: start a pairing for your own machine. Only send the generated SHA-256 proof digest, not a credential. Does not allow commands.',
+        description: 'Optional Connect VM preview: start a pairing for your own machine. The owner selects the access mode in the panel. Submit only the proof digest, not a credential.',
         _meta: {ui:{visibility:['app']}},
-        inputSchema: z.object({label:z.string().trim().min(1).max(64),enrollmentDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),
+        inputSchema: z.object({label:z.string().trim().min(1).max(64),enrollmentDigest:z.string().regex(/^[a-f0-9]{64}$/),accessMode:z.enum(VM_ACCESS_MODES).optional()}).strict(),
         annotations: { readOnlyHint:false, destructiveHint:false },
-      }, async ({label,enrollmentDigest}) => this.safeTool(() => vmPairings.vmPairings().begin(this.connectorOwner(),label,enrollmentDigest)));
+      }, async ({label,enrollmentDigest,accessMode}) => this.safeTool(() => vmPairings.vmPairings().begin(this.connectorOwner(),label,enrollmentDigest,accessMode)));
       server.registerTool('nyx_vm_pairing_status', {
-        description: 'Read this account’s optional paired VM status. This preview does not grant shell access.',
+        description: 'Read this account’s optional paired VM status, owner-selected access mode, and currently available capabilities.',
         annotations: { readOnlyHint:true },
       }, async () => this.safeTool(async () => {
         const owner=this.connectorOwner();
         const status=await vmPairings.vmPairings().status(owner);
-        if (!vmPairings.maintenanceEnabled() || status.status!=='ready' || !('id' in status) || !status.id) return status;
+        if (status.status!=='ready' || !('id' in status) || !status.id) return status;
+        const canRunWorkspace=allowsWorkspace(status.accessMode) && vmPairings.workspaceEnabled() &&
+          await vmPairings.vmWorkspace().canRun(owner,status.id);
+        const live={...status,canRunWorkspace};
+        if (!vmPairings.maintenanceEnabled()) return live;
         const maintenance=vmPairings.vmMaintenance();
         const canInspectWorkerService=await maintenance.canInspect(owner,status.id);
-        return {...status,canInspectWorkerService,
+        return {...live,canInspectWorkerService,
           ...(canInspectWorkerService&&maintenance.namedStartEnabled ? {canSaveOwnerActions:true} : {})};
       }));
       server.registerTool('nyx_vm_pairing_revoke', {

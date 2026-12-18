@@ -10,7 +10,7 @@ const state = (status, id='8414f4f3-a96c-4979-aa01-913b1ccbbd5d') =>
 function harness(initial,storage=new Map(),request){
  const nodes = new Map(), calls=[], responses=[];
  const document={getElementById(id){
-  if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:'',handlers:{},
+  if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:id==='nyx-vm-non-root'?'limited':'',checked:false,handlers:{},
     addEventListener(name,fn){this.handlers[name]=fn;}});
   return nodes.get(id);
  }};
@@ -46,7 +46,7 @@ test('preview is opt-in, rendered only on the designated Dev app, on both launch
  assert.match(enabled.home,/id="nyx-vm-pairing"/);
  assert.match(enabled.panel,/data-open="nyx-vm-pairing"/);
  assert.match(enabled.home,/data-open="nyx-vm-pairing"/);
- assert.match(enabled.panel,/does not grant Bash access/);
+ assert.match(enabled.panel,/does not open a terminal/);
  assert.doesNotMatch(enabled.panel,/postgresql:\/\/test\.invalid/);
  assert.match(enabled.uri,/v18\.html$/);
  for(const disabled of [{...stage,NYX_VM_PAIRING_PREVIEW:'false'},
@@ -73,7 +73,7 @@ test('opening is optional; setup only sends validated, prefixed fingerprint and 
  h.node('digest').value='sha256:'+hex;
  h.responses.push(state('pending'));
  await h.fire('pairing-form','submit');
- assert.deepEqual(h.calls[1],{name:'nyx_vm_pairing_begin',args:{label:'VM 1',enrollmentDigest:hex}});
+ assert.deepEqual(h.calls[1],{name:'nyx_vm_pairing_begin',args:{label:'VM 1',enrollmentDigest:hex,accessMode:'limited_non_root'}});
  assert.equal(h.node('digest').value,'');
  assert.equal(h.node('pairing-form').hidden,true);
  assert.match(h.node('status').textContent,/Waiting.*enroll/);
@@ -387,4 +387,26 @@ test('paste action is opt-in, rejects shell text, and saves without preparing or
  assert.match(h.node('action-alias-status').textContent,/Nothing ran/);
  assert.equal(h.node('action-alias-list').textContent,'start-runtime: containerd.service');
  assert.equal(h.node('action-alias-input').value,'');
+});
+
+
+test('access controls choose only valid combinations and disclose a blocked full workspace',async()=>{
+ for(const [choice,checked,expected] of [
+  ['limited',true,'limited_non_root_and_sudo'],
+  ['none',true,'limited_sudo'],
+  ['full',false,'full_non_root'],
+  ['none',false,null],
+  ['full',true,'full_non_root_and_sudo'],
+ ]){
+  const h=harness({status:'not_paired'});
+  await h.open();
+  h.node('label').value='VM';
+  h.node('digest').value='sha256:'+'1'.repeat(64);
+  h.node('non-root').value=choice;
+  h.node('limited-sudo').checked=checked;
+  if(expected) h.responses.push({...state('ready'),accessMode:expected,canRunWorkspace:false});
+  await h.fire('pairing-form','submit');
+  assert.equal(h.calls[1]?.args.accessMode,expected??undefined);
+  if(choice==='full'&&expected)assert.match(h.node('access-status').textContent,/workspace unavailable/);
+ }
 });

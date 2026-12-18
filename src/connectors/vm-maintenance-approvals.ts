@@ -1,3 +1,4 @@
+import { VM_SUDO_MODES_SQL } from './vm-access-modes';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { isVmPairingId } from './vm-pairings';
@@ -77,7 +78,7 @@ export class VmMaintenanceApprovals {
       AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
     await this.db.query(`DELETE FROM ${ALIASES} a WHERE ($1::text IS NULL OR a.owner_id=$1)
       AND NOT EXISTS (SELECT 1 FROM ${PAIRS} p WHERE p.owner_id=a.owner_id
-        AND p.id=a.pairing_id AND p.phase IN ('ready','enrolled'))`,[owner??null]);
+        AND p.id=a.pairing_id AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL})`,[owner??null]);
     await this.db.query(`DELETE FROM ${CAPS} WHERE seen_at<now()-interval '1 day'
       AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
   }
@@ -105,7 +106,7 @@ export class VmMaintenanceApprovals {
     }
     const result=await this.db.query(`WITH paired AS MATERIALIZED (
       SELECT p.id,p.owner_id FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[])
-        AND p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes' FOR UPDATE
+        AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND p.last_seen_at>=now()-interval '2 minutes' FOR UPDATE
       ) INSERT INTO ${CAPS}(pairing_id,owner_id,seen_at)
       SELECT id,owner_id,now() FROM paired
       ON CONFLICT (pairing_id) DO UPDATE SET seen_at=excluded.seen_at WHERE ${CAPS}.owner_id=excluded.owner_id
@@ -118,7 +119,7 @@ export class VmMaintenanceApprovals {
     if (!isVmPairingId(pairing)) return false;
     const result=await this.db.query(`SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c
       ON c.owner_id=p.owner_id AND c.pairing_id=p.id WHERE p.owner_id=$1 AND p.id=$2
-      AND p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes'
+      AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND p.last_seen_at>=now()-interval '2 minutes'
       AND c.seen_at>=now()-interval '2 minutes'`,[owner,pairing]);
     return result.rows.length===1;
   }
@@ -134,7 +135,7 @@ export class VmMaintenanceApprovals {
     this.access.require(owner);
     if (!this.namedStartEnabled || !isVmPairingId(pairing)) return [];
     const result=await this.db.query(`SELECT c.named_actions FROM ${CAPS} c JOIN ${PAIRS} p
-      ON p.id=c.pairing_id AND p.owner_id=c.owner_id WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready'
+      ON p.id=c.pairing_id AND p.owner_id=c.owner_id WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
       AND c.named_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
       AND p.last_seen_at>=now()-interval '2 minutes'`,[owner,pairing]);
     const check=ownerActionCatalog.safeParse((result.rows[0] as unknown as {named_actions?:unknown})?.named_actions);
@@ -146,7 +147,7 @@ export class VmMaintenanceApprovals {
     if (!this.namedStartEnabled || !isVmPairingId(pairing)) return [];
     const result=await this.db.query(`SELECT a.name,a.source FROM ${ALIASES} a
       JOIN ${PAIRS} p ON p.owner_id=a.owner_id AND p.id=a.pairing_id
-      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') ORDER BY a.name`,[owner,pairing]);
+      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL} ORDER BY a.name`,[owner,pairing]);
     return (result.rows as unknown as AliasRow[]).flatMap(row=>{
       const source=namedAction.safeParse(row.source);
       return source.success && namedActionName.safeParse(row.name).success ? [{name:row.name,source:source.data}] : [];
@@ -175,7 +176,7 @@ export class VmMaintenanceApprovals {
     if (!source) return null;
     await this.db.query(`WITH eligible AS MATERIALIZED (
       SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
-      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready'
+      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
         AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
         AND c.named_seen_at>=now()-interval '2 minutes' AND c.named_actions @> jsonb_build_array($4::jsonb)
         AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.named_actions) item WHERE item->>'name'=$3)
@@ -210,7 +211,7 @@ export class VmMaintenanceApprovals {
     const id=randomUUID();
     await this.db.query(`WITH eligible AS MATERIALIZED (
       SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
-        WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready'
+        WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
           AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
         AND ($5::jsonb IS NULL OR (c.named_seen_at>=now()-interval '2 minutes' AND c.named_actions @> jsonb_build_array($5::jsonb)))
         FOR UPDATE OF p
@@ -227,7 +228,7 @@ export class VmMaintenanceApprovals {
     if (!isVmPairingId(pairing) || !isVmPairingId(id)) return null;
     if (proof!==undefined && (!approved || (!this.dockerStartEnabled && !this.namedStartEnabled) || !proofPattern.test(proof))) return null;
     const result=await this.db.query(`WITH eligible AS MATERIALIZED (
-      SELECT p.id FROM ${PAIRS} p WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled')
+      SELECT p.id FROM ${PAIRS} p WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL}
         AND (NOT $4::boolean OR (p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes'
           AND EXISTS(SELECT 1 FROM ${CAPS} c WHERE c.owner_id=p.owner_id AND c.pairing_id=p.id
             AND c.seen_at>=now()-interval '2 minutes'))) FOR UPDATE
@@ -247,7 +248,7 @@ export class VmMaintenanceApprovals {
     const result=await this.db.query(`SELECT r.id,r.pairing_id,r.operation,r.named_action,r.active_state,r.sub_state,r.expires_at,
       ${currentStatus} AS status
       FROM ${REQ} r JOIN ${PAIRS} p ON p.owner_id=r.owner_id AND p.id=r.pairing_id
-      WHERE r.owner_id=$1 AND r.pairing_id=$2 AND p.phase IN ('ready','enrolled') AND r.retain_until>now()
+      WHERE r.owner_id=$1 AND r.pairing_id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND r.retain_until>now()
       ORDER BY r.created_at DESC,r.id DESC LIMIT 1`,[owner,pairing]);
     return this.view(result.rows[0]);
   }
@@ -259,7 +260,7 @@ export class VmMaintenanceApprovals {
       ${currentStatus} AS status
       FROM ${REQ} r JOIN ${PAIRS} p ON p.owner_id=r.owner_id AND p.id=r.pairing_id
       WHERE r.owner_id=$1 AND r.id=$2 AND ($3::uuid IS NULL OR r.pairing_id=$3)
-        AND p.phase IN ('ready','enrolled') AND r.retain_until>now()`,[owner,id,pairing??null]);
+        AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND r.retain_until>now()`,[owner,id,pairing??null]);
     return this.view(result.rows[0]);
   }
 
@@ -271,11 +272,11 @@ export class VmMaintenanceApprovals {
     const named=JSON.stringify(this.namedStartEnabled ? catalog.data : []);
     if (this.namedStartEnabled) await this.db.query(`UPDATE ${CAPS} c SET named_actions=$4::jsonb,named_seen_at=now()
       FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[])
-        AND p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes' AND p.id=c.pairing_id AND p.owner_id=c.owner_id
+        AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND p.last_seen_at>=now()-interval '2 minutes' AND p.id=c.pairing_id AND p.owner_id=c.owner_id
         AND c.seen_at>=now()-interval '2 minutes'`,[pairing,digest,this.access.sqlOwnerKeys(),named]);
     const result=await this.db.query(`WITH eligible AS MATERIALIZED (
       SELECT p.id,p.owner_id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
-        WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[]) AND p.phase='ready'
+        WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[]) AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
           AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
         FOR UPDATE OF p
       ), claimed AS (
@@ -296,7 +297,7 @@ export class VmMaintenanceApprovals {
         !ACTIVE_STATES.includes(receipt.activeState) || !SUB_STATES.includes(receipt.subState)) return false;
     const result=await this.db.query(`WITH paired AS MATERIALIZED (
       SELECT p.id,p.owner_id FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2
-        AND p.owner_id=ANY($6::text[]) AND p.phase IN ('ready','enrolled') FOR UPDATE
+        AND p.owner_id=ANY($6::text[]) AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL} FOR UPDATE
       ) UPDATE ${REQ} r SET status='complete',active_state=$4,sub_state=$5,approval_proof=NULL FROM paired p
       WHERE r.id=$3 AND r.owner_id=p.owner_id AND r.pairing_id=p.id AND r.retain_until>now()
         AND ((r.status='running' AND r.expires_at>now() AND r.claim_until>now()) OR
