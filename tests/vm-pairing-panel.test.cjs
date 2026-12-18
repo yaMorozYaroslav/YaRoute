@@ -321,3 +321,24 @@ test('owner SSH offers manual navigation when the app host cannot open the link'
  assert.equal(h.node('admin-ssh-help').hidden,false);
  assert.deepEqual(h.calls,[]);
 });
+
+test('Docker start displays its action and accepts only a request-specific owner proof on click',async()=>{
+ const h=harness(inspectionReady());
+ const docker=inspectionView('awaiting_approval',{operation:'start_docker_service'});
+ h.responses.push(docker);
+ await h.open();
+ assert.match(h.node('maintenance-operation').textContent,/Start docker.service only/);
+ assert.equal(h.node('maintenance-proof-line').hidden,false);
+ assert.equal(h.node('maintenance-signed-expiry').textContent,'Approval to sign expires at '+docker.expiresAt);
+ await h.fire('maintenance-approve');
+ assert.match(h.node('maintenance-status').textContent,/one-time proof/);
+ assert.equal(h.calls.length,2);
+ const proof='a'.repeat(64);
+ h.node('maintenance-proof').value=proof;
+ h.responses.push({...docker,status:'pending'});
+ await h.fire('maintenance-approve');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_maintenance_approve',
+  args:{id:inspectionId,expectedPairingId:inspectionReady().id,proof}});
+ assert.equal(h.node('maintenance-proof').value,'');
+ assert.equal(h.node('maintenance-proof-line').hidden,true);
+});

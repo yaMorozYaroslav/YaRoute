@@ -35,7 +35,7 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
       this.diagnostics = diagnostics;
     }
     if (process.env.NYX_VM_MAINTENANCE_PREVIEW === 'true') {
-      const maintenance = new VmMaintenanceApprovals(this.pool,this.access);
+      const maintenance = new VmMaintenanceApprovals(this.pool,this.access,process.env.NYX_VM_DOCKER_START_PREVIEW === 'true');
       await maintenance.initialize();
       this.maintenance = maintenance;
     }

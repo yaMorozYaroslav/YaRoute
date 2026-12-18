@@ -3,6 +3,8 @@
 import argparse
 import fcntl
 import hashlib
+import hmac
+import datetime
 import json
 import os
 from pathlib import Path
@@ -30,6 +32,7 @@ SELECTED_SLOT = None
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
 SECRET = re.compile(r"[a-f0-9]{64}", re.ASCII)
 MAINTENANCE_ACTION = "inspect_worker_service"
+DOCKER_START_ACTION = "start_docker_service"
 ACTIVE_STATES = frozenset({
     "active", "reloading", "inactive", "failed", "activating", "deactivating",
     "maintenance", "refreshing", "unknown",
@@ -374,7 +377,10 @@ def inspect_worker_service(job):
             or job.get("operation") != MAINTENANCE_ACTION):
         raise WorkerError("Unexpected maintenance job; not executed.")
     ident = validate_id(job["id"])
-    unit = local_maintenance_unit()
+    return service_state(ident, local_maintenance_unit())
+
+
+def service_state(ident, unit):
     receipt = {"id": ident, "activeState": "unknown", "subState": "unknown"}
     try:
         # Fixed read only. No shell, sudo, restart, arbitrary unit, logs, or output upload.
@@ -402,6 +408,67 @@ def inspect_worker_service(job):
     return receipt
 
 
+def start_docker_service(job, pairing):
+    """Bounded admin action; validate and durably consume the owner's proof first."""
+    if (SELECTED_SLOT is None or os.geteuid() != 0
+            or set(job) != {"id", "operation", "expiresAt", "proof"}
+            or job.get("operation") != DOCKER_START_ACTION):
+        raise WorkerError("Docker start is not authorized.")
+    ident = validate_id(job["id"])
+    pairing = validate_id(pairing)
+    expires = job["expiresAt"]
+    proof = job["proof"]
+    if (not isinstance(expires, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", expires)
+            or not isinstance(proof, str) or not SECRET.fullmatch(proof)):
+        raise WorkerError("Invalid Docker approval.")
+    until = datetime.datetime.fromisoformat(expires).timestamp()
+    if not 0 < until - time.time() <= 600:
+        raise WorkerError("Docker approval expired or invalid.")
+    state_path()
+    with os.fdopen(os.open(STATE / "docker-approval-key", os.O_RDONLY | os.O_NOFOLLOW)) as handle:
+        info = os.fstat(handle.fileno())
+        key = handle.read(66).strip()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600
+                or not SECRET.fullmatch(key)):
+            raise WorkerError("Docker approval key unavailable.")
+    message = f"nestnyx-dev/admin/v1\n{DOCKER_START_ACTION}\n{pairing}\n{ident}\n{expires}\n"
+    expected = hmac.new(bytes.fromhex(key), message.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(proof, expected):
+        raise WorkerError("Docker approval was not verified.")
+    used = STATE / "docker-approval-used"
+    private_directory(used, 0, 0o700, 0)
+    fd = os.open(used, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            marker = os.open(ident, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                             0o600, dir_fd=fd)
+        except FileExistsError as error:
+            raise WorkerError("Docker approval already consumed.") from error
+        try:
+            os.fsync(marker)
+        finally:
+            os.close(marker)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if time.time() >= until:
+        raise WorkerError("Docker approval expired.")
+    receipt = service_state(ident, "docker.service")
+    if receipt["activeState"] not in {"inactive", "failed"}:
+        return receipt
+    if time.time() >= until:
+        raise WorkerError("Docker approval expired.")
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "--no-ask-password", "start", "--", "docker.service"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C"}, timeout=30, check=False,
+    )
+    if result.returncode:
+        # A nonzero start is not a successful receipt.
+        return {"id": ident, "activeState": "unknown", "subState": "unknown"}
+    return service_state(ident, "docker.service")
+
+
 def running_heartbeat(state, passed, negotiated):
     pairing, key = state["id"], state["worker"]
     capable = passed and os.access("/usr/bin/systemctl", os.X_OK)
@@ -423,15 +490,28 @@ def running_heartbeat(state, passed, negotiated):
     return reply, bool(capable and offer)
 
 
-def maintenance_tick(state, pending, allowed):
+def maintenance_tick(state, pending, allowed, docker_offered=False):
     if not allowed:
         return None  # Discard a receipt if the pairing/preview is no longer authorized.
     if pending is not None:
         return pending
-    claim = request(state["id"], "maintenance/claim", state["worker"], {})
+    docker_ready = bool(docker_offered and SELECTED_SLOT and os.geteuid() == 0
+                        and (STATE / "docker-approval-key").is_file()
+                        and (STATE / "docker-approval-used").is_dir())
+    claim = request(state["id"], "maintenance/claim", state["worker"],
+                    {"dockerStartReady": True} if docker_ready else {})
     if set(claim) != {"job"}:
         raise WorkerError("Unexpected maintenance claim.")
-    return None if claim["job"] is None else inspect_worker_service(claim["job"])
+    job = claim["job"]
+    if isinstance(job, dict) and job.get("operation") == DOCKER_START_ACTION:
+        if not docker_ready:
+            raise WorkerError("Unnegotiated Docker start; not executed.")
+        try:
+            return start_docker_service(job, state["id"])
+        except (WorkerError, ValueError, OSError, subprocess.SubprocessError):
+            # Report unknown rather than retry an uncertain start or expose details.
+            return {"id": validate_id(job.get("id")), "activeState": "unknown", "subState": "unknown"}
+    return None if job is None else inspect_worker_service(job)
 
 
 def serve():
@@ -467,7 +547,7 @@ def serve():
         if initial is not None:
             try:
                 allowed = passed and maintenance_negotiated and initial.get("canInspectWorkerService") is True
-                maintenance_pending = maintenance_tick(state, maintenance_pending, allowed)
+                maintenance_pending = maintenance_tick(state, maintenance_pending, allowed, initial.get("dockerStartPreview") is True)
                 if maintenance_pending is not None:
                     result = request(pairing, "maintenance/complete", key, maintenance_pending)
                     if result.get("accepted") is not True:
