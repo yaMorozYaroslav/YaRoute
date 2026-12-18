@@ -46,6 +46,7 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
       <div id="nyx-vm-maintenance-review" hidden>
         <p>Operation: <code id="nyx-vm-maintenance-operation">inspect_worker_service</code></p>
         <p id="nyx-vm-maintenance-signed-expiry"></p>
+        <p id="nyx-vm-maintenance-manifest"></p>
         <p>Selected VM: <strong id="nyx-vm-maintenance-label"></strong> (<code id="nyx-vm-maintenance-pairing-id"></code>)</p>
         <p>Request: <code id="nyx-vm-maintenance-request-id"></code></p>
         <p>Approval deadline: <time id="nyx-vm-maintenance-expires"></time></p>
@@ -147,11 +148,14 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   mField('refresh').disabled=busy||!available;
   mField('approve').disabled=busy||!canDecide;
   mField('deny').disabled=busy||!canDecide;
+  const isNamed=entry?.operation==='start_named_service';
   const isDocker=entry?.operation==='start_docker_service';
-  mField('operation').textContent=isDocker?'Start docker.service only if inactive or failed; verify state':'inspect_worker_service';
-  mField('signed-expiry').textContent=isDocker?'Approval to sign expires at '+entry.expiresAt:'';
-  mField('proof-line').hidden=!isDocker||!canDecide;
-  mField('approve').textContent=isDocker?'Approve Docker start once':'Approve this inspection';
+  const needsProof=isDocker||isNamed;
+  mField('operation').textContent=isNamed?'Owner action '+entry.action.name+': start '+entry.action.unit+' only if inactive or failed; verify state':isDocker?'Start docker.service only if inactive or failed; verify state':'inspect_worker_service';
+  mField('manifest').textContent=isNamed?'Manifest SHA-256: '+entry.action.manifestDigest:'';
+  mField('signed-expiry').textContent=needsProof?'Approval to sign expires at '+entry.expiresAt:'';
+  mField('proof-line').hidden=!needsProof||!canDecide;
+  mField('approve').textContent=isNamed?'Approve this owner action once':isDocker?'Approve Docker start once':'Approve this inspection';
   mField('label').textContent=entry?current.label:'';
   mField('pairing-id').textContent=entry?.pairingId||'';
   mField('request-id').textContent=entry?.id||'';
@@ -162,7 +166,7 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    (display?inspectStatuses[display]:'No inspection requested for this VM.');
   const receipt=entry?.status==='complete'&&!inspectionFault?entry.receipt:null;
   mField('receipt').hidden=!receipt;
-  mField('receipt').textContent=receipt?(isDocker?'Docker service: ':'Worker service: ')+receipt.activeState+' / '+receipt.subState+(isDocker&&receipt.activeState==='unknown'?' (start not verified)':''):'';
+  mField('receipt').textContent=receipt?(isNamed?entry.action.unit+': ':isDocker?'Docker service: ':'Worker service: ')+receipt.activeState+' / '+receipt.subState+(needsProof&&receipt.activeState==='unknown'?' (start not verified)':''):'';
   if(canDecide&&typeof window.setTimeout==='function')
    inspectionTimer=window.setTimeout(renderInspection,Math.min(Date.parse(entry.expiresAt)-Date.now()+1,2147483647));
  }
@@ -174,9 +178,13 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    return;
   }
   if(result?.pairingId!==pairingId||!uuid.test(result.id||'')||(requestId&&result.id!==requestId)||
-     !['inspect_worker_service','start_docker_service'].includes(result.operation)||!Object.hasOwn(inspectStatuses,result.status)||
+     !['inspect_worker_service','start_docker_service','start_named_service'].includes(result.operation)||!Object.hasOwn(inspectStatuses,result.status)||
      typeof result.expiresAt!=='string'||!Number.isFinite(Date.parse(result.expiresAt)))
    throw new Error('Invalid inspection response');
+  const action=result.action;
+  if(result.operation==='start_named_service'&&(!action||!/^([a-z][a-z0-9-]{0,31})$/.test(action.name||'')||
+     !['docker.service','containerd.service'].includes(action.unit)||!(/^[a-f0-9]{64}$/).test(action.manifestDigest||'')))
+   throw new Error('Invalid owner action descriptor');
   let receipt=null;
   if(result.status==='complete'){
    const {activeState,subState}=result.receipt||{};
@@ -185,7 +193,7 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    receipt={activeState,subState};
   }
   if(inspection?.id!==result.id||inspection?.operation!==result.operation)mField('proof').value='';
-  inspection={id:result.id,pairingId,operation:result.operation,expiresAt:result.expiresAt,status:result.status,receipt};
+  inspection={id:result.id,pairingId,operation:result.operation,action,expiresAt:result.expiresAt,status:result.status,receipt};
   inspectionFault=false;
  }
  function failInspection(){mField('proof').value='';inspection=null;inspectionFault=true;renderInspection();}
@@ -217,10 +225,10 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    if(busy||inspectionFault||!inspectionCanDecide(entry)){renderInspection();return;}
    const {id,pairingId:expectedPairingId}=entry;
    let proof;
-   if(decision==='approve'&&entry.operation==='start_docker_service'){
+   if(decision==='approve'&&['start_docker_service','start_named_service'].includes(entry.operation)){
     proof=mField('proof').value.trim();
     if(!/^[a-f0-9]{64}$/.test(proof)){
-     mField('status').textContent='Enter the one-time proof for this exact Docker request.';
+     mField('status').textContent='Enter the one-time proof for this exact request.';
      return;
     }
    }

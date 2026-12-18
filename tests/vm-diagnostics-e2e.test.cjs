@@ -10,6 +10,7 @@ const { VmStagingAccess } = require('../dist/connectors/vm-staging-access');
 const { VmPairingsService } = require('../dist/connectors/vm-pairings.service');
 const { ConnectorsService } = require('../dist/connectors/connectors.service');
 const { VmPairingsController } = require('../dist/connectors/vm-pairings.controller');
+const { VmWorkspaceJobs } = require('../dist/connectors/vm-workspace-jobs');
 const { VmDiagnosticJobs } = require('../dist/connectors/vm-diagnostic-jobs');
 const { McpAuthService } = require('../dist/mcp/mcp-auth.service');
 
@@ -41,15 +42,18 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
   let access = VmStagingAccess.parse(ownerA+','+ownerB);
   let pairs = new VmPairings(postgres,access,true);
   let jobs = new VmDiagnosticJobs(postgres,access);
+  const workspace=new VmWorkspaceJobs(postgres,access);
+  let workspaceOn=false;
   let on = false;
   const service = {enabled:()=>access.enabled,enabledFor:owner=>access.permits(owner),
-    diagnosticsEnabled:()=>on,maintenanceEnabled:()=>false,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
+    workspaceEnabled:()=>workspaceOn,vmWorkspace:()=>workspace,diagnosticsEnabled:()=>on,maintenanceEnabled:()=>false,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
   const mcp = new McpService(...Reflect.getMetadata('design:paramtypes',McpService)
     .map(type=>type===VmPairingsService ? service : type===ConnectorsService ? {list:async()=>[]} : undefined));
   let app;
   try {
     await pairs.initialize();
     await jobs.initialize();
+    await workspace.initialize();
     const removedProof=secret();
     const previouslyAllowed=new VmPairings(postgres,VmStagingAccess.parse(ownerC));
     const priorPending=await previouslyAllowed.begin(ownerC,'Old registration',sha(removedProof));
@@ -145,6 +149,32 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
       return {id:vm.id,credential};
     };
     const a=await register(alice); const b=await register(bob);
+    assert.ok(!(await names(alice)).includes('nyx_vm_workspace_run'));
+    assert.equal((await worker(a.id,'workspace/claim',a.credential)).status,404);
+    workspaceOn=true;
+    assert.ok((await names(alice)).includes('nyx_vm_workspace_run'));
+    assert.ok(!(await names(third)).includes('nyx_vm_workspace_run'));
+    const wId=randomUUID();
+    const command='printf workspace-ready';
+    const wArgs={expectedPairingId:a.id,requestId:wId,command};
+    const q=(token,args=wArgs)=>checked(token,'nyx_vm_workspace_run',args);
+    const statusW=(token)=>checked(token,'nyx_vm_workspace_status',{expectedPairingId:a.id,id:wId});
+    assert.equal((await q(alice)).status,'unavailable');
+    assert.equal((await worker(a.id,'heartbeat',a.credential,{offlineSelfTestPassed:true,workspaceReady:true})).status,200);
+    assert.equal((await q(bob)).status,'unavailable');
+    assert.equal((await q(alice)).status,'pending');
+    assert.equal((await q(alice)).status,'pending');
+    assert.equal((await q(alice,{...wArgs,command:'printf changed'})).status,'unavailable');
+    assert.equal((await statusW(bob)).status,'unavailable');
+    assert.equal((await worker(a.id,'workspace/claim',b.credential)).status,401);
+    const claimed=await (await worker(a.id,'workspace/claim',a.credential)).json();
+    assert.deepEqual(claimed,{job:{id:wId,operation:'workspace_shell',command}});
+    assert.deepEqual(await (await worker(a.id,'workspace/claim',a.credential)).json(),{job:null});
+    assert.equal((await worker(a.id,'workspace/complete',a.credential,{id:wId,stdout:'workspace-ready',stderr:'',exitCode:0})).status,200);
+    assert.equal((await statusW(alice)).stdout,'workspace-ready');
+    assert.equal((await statusW(alice)).command,undefined);
+    workspaceOn=false;
+
     const bad=await call(alice,'nyx_vm_hostname_request',{requestId,command:'hostname'});
     assert.ok(!bad.result || bad.result.isError);
     const unauthorized=(await worker(a.id,'claim',b.credential));

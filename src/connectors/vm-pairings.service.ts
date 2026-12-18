@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Pool } from 'pg';
+import { VmWorkspaceJobs } from './vm-workspace-jobs';
 import { VmPairings } from './vm-pairings';
 import { VmDiagnosticJobs } from './vm-diagnostic-jobs';
 import { VmPairingRetention } from './vm-pairing-retention';
@@ -11,6 +12,7 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
   private pool?: Pool;
   private retention?: VmPairingRetention;
   private pairings?: VmPairings;
+  private workspace?: VmWorkspaceJobs;
   private diagnostics?: VmDiagnosticJobs;
   private maintenance?: VmMaintenanceApprovals;
   private access = VmStagingAccess.parse();
@@ -35,9 +37,15 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
       this.diagnostics = diagnostics;
     }
     if (process.env.NYX_VM_MAINTENANCE_PREVIEW === 'true') {
-      const maintenance = new VmMaintenanceApprovals(this.pool,this.access,process.env.NYX_VM_DOCKER_START_PREVIEW === 'true');
+      const maintenance = new VmMaintenanceApprovals(this.pool,this.access,process.env.NYX_VM_DOCKER_START_PREVIEW === 'true',
+        process.env.NYX_VM_NAMED_START_PREVIEW === 'true');
       await maintenance.initialize();
       this.maintenance = maintenance;
+    }
+    if (process.env.NYX_VM_WORKSPACE_PREVIEW === 'true') {
+      const workspace=new VmWorkspaceJobs(this.pool,this.access);
+      await workspace.initialize();
+      this.workspace=workspace;
     }
     await pairings.revokeRemovedStagingOwners();
     const retention = new VmPairingRetention(this.pool,new Logger(VmPairingRetention.name));
@@ -51,6 +59,11 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
   vmPairings() {
     if (!this.pairings) throw new Error('VM_PAIRING_PREVIEW_UNAVAILABLE');
     return this.pairings;
+  }
+  workspaceEnabled() { return this.workspace!==undefined; }
+  vmWorkspace() {
+    if (!this.workspace) throw new Error('VM_WORKSPACE_PREVIEW_UNAVAILABLE');
+    return this.workspace;
   }
   diagnosticsEnabled() { return this.diagnostics !== undefined; }
   vmDiagnostics() {

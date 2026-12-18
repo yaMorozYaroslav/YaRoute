@@ -2,10 +2,10 @@ import { Body, Controller, Header, Headers, HttpCode, NotFoundException, Param, 
 import { z } from 'zod';
 import { Public } from '../common/public.decorator';
 import { VmPairingsService } from './vm-pairings.service';
-import { ACTIVE_STATES, SUB_STATES } from './vm-maintenance-approvals';
+import { ACTIVE_STATES, SUB_STATES, ownerActionCatalog } from './vm-maintenance-approvals';
 
 const enrollment = z.object({workerCredentialDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-const heartbeat = z.object({offlineSelfTestPassed:z.boolean(),maintenanceReady:z.boolean().optional()}).strict();
+const heartbeat = z.object({offlineSelfTestPassed:z.boolean(),maintenanceReady:z.boolean().optional(),workspaceReady:z.literal(true).optional()}).strict();
 const claim = z.object({}).strict();
 const receipt = z.object({id:z.uuid(),stdout:z.string().max(8192),stderr:z.string().max(8192),
   exitCode:z.number().int().min(0).max(255)}).strict();
@@ -44,13 +44,17 @@ export class VmPairingsController {
       throw new UnauthorizedException();
     }
     const ready=input.data.offlineSelfTestPassed;
-    const base={accepted:true,canRunJobs:ready && this.service.diagnosticsEnabled()};
+    const workspace=this.service.workspaceEnabled?.()===true;
+    if (workspace) await this.service.vmWorkspace().readiness(id,credential,ready&&input.data.workspaceReady===true);
+    const base={accepted:true,canRunJobs:ready && this.service.diagnosticsEnabled(),
+      ...(workspace&&ready ? {workspacePreview:true} : {})};
     if (!this.service.maintenanceEnabled()) return base;
     const canInspectWorkerService=await this.service.vmMaintenance().workerCapability(id,credential,
       ready && input.data.maintenanceReady===true);
     return {...base,...(ready ? {maintenancePreview:true} : {}),
       ...(canInspectWorkerService ? {canInspectWorkerService:true} : {}),
-      ...(canInspectWorkerService && this.service.vmMaintenance().dockerStartEnabled ? {dockerStartPreview:true} : {})};
+      ...(canInspectWorkerService && this.service.vmMaintenance().dockerStartEnabled ? {dockerStartPreview:true} : {}),
+      ...(canInspectWorkerService && this.service.vmMaintenance().namedStartEnabled ? {namedStartPreview:true} : {})};
   }
 
   @Post(':id/claim')
@@ -78,15 +82,39 @@ export class VmPairingsController {
     return { accepted:true };
   }
 
+  @Post(':id/workspace/claim')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async claimWorkspace(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
+    if (!this.service.workspaceEnabled()) throw new NotFoundException();
+    const credential=this.credential(authorization);
+    if (!claim.safeParse(body).success) throw new UnauthorizedException();
+    const result=await this.service.vmWorkspace().claimAuthorized(id,credential);
+    if (!result) throw new UnauthorizedException();
+    return result;
+  }
+
+  @Post(':id/workspace/complete')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async completeWorkspace(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
+    if (!this.service.workspaceEnabled()) throw new NotFoundException();
+    const credential=this.credential(authorization);
+    const input=receipt.safeParse(body);
+    if (!input.success || !await this.service.vmWorkspace().complete(id,credential,input.data.id,input.data))
+      throw new UnauthorizedException();
+    return {accepted:true};
+  }
+
   @Post(':id/maintenance/claim')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   async claimMaintenance(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
     if (!this.service.maintenanceEnabled()) throw new NotFoundException();
     const credential=this.credential(authorization);
-    const input=z.object({dockerStartReady:z.literal(true).optional()}).strict().safeParse(body);
+    const input=z.object({dockerStartReady:z.literal(true).optional(),ownerActions:ownerActionCatalog.optional()}).strict().safeParse(body);
     if (!input.success) throw new UnauthorizedException();
-    const result=await this.service.vmMaintenance().claim(id,credential,input.data.dockerStartReady===true);
+    const result=await this.service.vmMaintenance().claim(id,credential,input.data.dockerStartReady===true,input.data.ownerActions);
     if (!result) throw new UnauthorizedException();
     return result;
   }

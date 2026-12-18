@@ -176,6 +176,21 @@ export class McpService {
       },async ({expectedPairingId})=>this.safeTool(async ()=>
         (await maintenance.prepare(this.connectorOwner(),expectedPairingId,'start_docker_service')) ??
         {pairingId:expectedPairingId,status:'unavailable'}));
+      if (maintenance.namedStartEnabled) {
+        server.registerTool('nyx_vm_list_owner_actions',{
+          description:'Read fixed admin actions manually installed by the owner on the exact paired VM. No writes or execution.',
+          inputSchema:reqSchema,
+          annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+        },async ({expectedPairingId})=>this.safeTool(async ()=>
+          ({pairingId:expectedPairingId,actions:await maintenance.ownerActions(this.connectorOwner(),expectedPairingId)})));
+        server.registerTool('nyx_vm_prepare_owner_action',{
+          description:'Propose one manually registered owner action on the exact pairing. Cannot approve or execute it.',
+          inputSchema:reqSchema.extend({name:z.string().max(32)}),
+          annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+        },async ({expectedPairingId,name})=>this.safeTool(async ()=>
+          (await maintenance.prepareNamed(this.connectorOwner(),expectedPairingId,name)) ??
+          {pairingId:expectedPairingId,status:'unavailable'}));
+      }
       server.registerTool('nyx_vm_maintenance_current',{
         description:'Read the most recent inspection approval for the displayed paired VM.',
         inputSchema:reqSchema,
@@ -201,6 +216,23 @@ export class McpService {
           (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved,proof)) ??
           {id,pairingId:expectedPairingId,status:'unavailable'}));
       }
+    }
+
+    if (stagingOwner && vmPairings?.workspaceEnabled?.()) {
+      server.registerTool('nyx_vm_workspace_run',{
+        description:'On explicit request, run non-root Bash for ordinary owner workspace work in an offline, disposable scratch space. No host paths, credentials, Docker or sudo. Do not send secrets. Reuse the same request ID only for the same command.',
+        inputSchema:z.object({expectedPairingId:z.uuid(),requestId:z.uuid(),command:z.string().min(1).max(4096)}).strict(),
+        annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false},
+      },async ({expectedPairingId,requestId,command})=>this.safeTool(async () =>
+        (await vmPairings.vmWorkspace().enqueue(this.connectorOwner(),requestId,expectedPairingId,command)) ??
+        {id:requestId,status:'unavailable'}));
+      server.registerTool('nyx_vm_workspace_status',{
+        description:'Read the private workspace Bash receipt for the exact paired VM and request.',
+        inputSchema:z.object({expectedPairingId:z.uuid(),id:z.uuid()}).strict(),
+        annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+      },async ({expectedPairingId,id})=>this.safeTool(async () =>
+        (await vmPairings.vmWorkspace().status(this.connectorOwner(),id,expectedPairingId)) ??
+        {id,status:'unavailable'}));
     }
 
     const dotDevShell = this.dotDevShell;
