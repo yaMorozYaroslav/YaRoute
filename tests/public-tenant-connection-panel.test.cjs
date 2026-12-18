@@ -41,7 +41,9 @@ test('public tenant UI does not offer legacy operator Rclone inventory', () => {
   const html = renderPanel('public', 'true', 'true');
   assert.match(html, /data-open="nyx-rclone-group" hidden/);
   assert.match(html, /id="nyx-rclone-group" hidden/);
-  assert.match(html, /Other users and private legacy remotes remain inaccessible/);
+  assert.match(html, /id="nyx-google-list" hidden aria-live="polite"/);
+  assert.match(html, /id="nyx-mega-list" hidden aria-live="polite"/);
+  assert.match(html, /if\(publicTenantStorage\)\{\s*refreshTenantStorage\(\);\s*if\(ownerLinkEnabled\)refreshOwnerLink\(\);\s*\}else refreshRclone\(\);/);
 });
 
 test('private mode preserves operator Rclone inventory without enabling tenant onboarding', () => {
