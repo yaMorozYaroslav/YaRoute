@@ -6,6 +6,7 @@ import { VmStagingAccess } from './vm-staging-access';
 const PAIRS='nyx_vm_pairings_v1';
 const CAPS='nyx_vm_maintenance_capabilities_v1';
 const REQ='nyx_vm_maintenance_requests_v1';
+const ALIASES='nyx_vm_owner_aliases_v1';
 export const VM_MAINTENANCE_OPERATION='inspect_worker_service' as const;
 export const DOCKER_START_OPERATION='start_docker_service' as const;
 export const NAMED_START_OPERATION='start_named_service' as const;
@@ -13,6 +14,8 @@ export const namedActionName=z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).refine(s
 export const namedAction=z.object({name:namedActionName,unit:z.enum(['docker.service','containerd.service']),manifestDigest:z.string().length(64).regex(/^[a-f0-9]{64}$/)}).strict();
 export const ownerActionCatalog=z.array(namedAction).max(8).refine(xs=>new Set(xs.map(x=>x.name)).size===xs.length);
 type NamedAction=z.infer<typeof namedAction>;
+type ActionAlias={name:string;source:NamedAction};
+type AliasRow={name:string;source:unknown};
 type Operation=typeof VM_MAINTENANCE_OPERATION|typeof DOCKER_START_OPERATION;
 const proofPattern=/^[a-f0-9]{64}$/;
 export const ACTIVE_STATES = [
@@ -61,12 +64,20 @@ export class VmMaintenanceApprovals {
     await this.db.query(`CREATE UNIQUE INDEX IF NOT EXISTS nyx_vm_maintenance_requests_v1_active ON ${REQ}
       (owner_id,pairing_id) WHERE status IN ('awaiting_approval','pending','running')`);
     await this.db.query(`CREATE INDEX IF NOT EXISTS nyx_vm_maintenance_requests_v1_expire ON ${REQ}(retain_until)`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS ${ALIASES} (
+      owner_id text NOT NULL,pairing_id uuid NOT NULL,name text NOT NULL,source jsonb NOT NULL,
+      slot int NOT NULL CHECK (slot BETWEEN 1 AND 8),
+      PRIMARY KEY(owner_id,pairing_id,name),UNIQUE(owner_id,pairing_id,slot)
+    )`);
     await this.prune();
   }
 
   private async prune(owner?:string) {
     await this.db.query(`DELETE FROM ${REQ} WHERE retain_until<=now()
       AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
+    await this.db.query(`DELETE FROM ${ALIASES} a WHERE ($1::text IS NULL OR a.owner_id=$1)
+      AND NOT EXISTS (SELECT 1 FROM ${PAIRS} p WHERE p.owner_id=a.owner_id
+        AND p.id=a.pairing_id AND p.phase IN ('ready','enrolled'))`,[owner??null]);
     await this.db.query(`DELETE FROM ${CAPS} WHERE seen_at<now()-interval '1 day'
       AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
   }
@@ -130,9 +141,62 @@ export class VmMaintenanceApprovals {
     return check.success ? check.data : [];
   }
 
+  private async savedAliases(owner:string,pairing:string):Promise<ActionAlias[]> {
+    this.access.require(owner);
+    if (!this.namedStartEnabled || !isVmPairingId(pairing)) return [];
+    const result=await this.db.query(`SELECT a.name,a.source FROM ${ALIASES} a
+      JOIN ${PAIRS} p ON p.owner_id=a.owner_id AND p.id=a.pairing_id
+      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') ORDER BY a.name`,[owner,pairing]);
+    return (result.rows as unknown as AliasRow[]).flatMap(row=>{
+      const source=namedAction.safeParse(row.source);
+      return source.success && namedActionName.safeParse(row.name).success ? [{name:row.name,source:source.data}] : [];
+    });
+  }
+
+  private sameSource(a:NamedAction,b:NamedAction) {
+    return a.name===b.name && a.unit===b.unit && a.manifestDigest===b.manifestDigest;
+  }
+
+  async listWithAliases(owner:string,pairing:string) {
+    const actions=await this.ownerActions(owner,pairing);
+    const savedActions=(await this.savedAliases(owner,pairing)).map(alias=>({
+      name:alias.name,unit:alias.source.unit,registeredName:alias.source.name,
+      available:actions.some(action=>this.sameSource(action,alias.source)),
+    }));
+    return {pairingId:pairing,actions,savedActions};
+  }
+
+  async saveAlias(owner:string,pairing:string,name:string,unit:unknown) {
+    this.access.require(owner);
+    if (!this.namedStartEnabled || !isVmPairingId(pairing) || !namedActionName.safeParse(name).success) return null;
+    const actions=await this.ownerActions(owner,pairing);
+    if (actions.some(action=>action.name===name)) return null;
+    const source=actions.filter(action=>action.unit===unit).sort((a,b)=>a.name.localeCompare(b.name))[0];
+    if (!source) return null;
+    await this.db.query(`WITH eligible AS MATERIALIZED (
+      SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
+      WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready'
+        AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
+        AND c.named_seen_at>=now()-interval '2 minutes' AND c.named_actions @> jsonb_build_array($4::jsonb)
+        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.named_actions) item WHERE item->>'name'=$3)
+      FOR UPDATE OF p
+      ) INSERT INTO ${ALIASES}(owner_id,pairing_id,name,source,slot)
+      SELECT $1,id,$3,$4::jsonb,slot FROM eligible CROSS JOIN LATERAL (
+        SELECT n AS slot FROM generate_series(1,8) n
+        WHERE NOT EXISTS(SELECT 1 FROM ${ALIASES} a WHERE a.owner_id=$1 AND a.pairing_id=$2 AND a.slot=n)
+        ORDER BY n LIMIT 1
+      ) available ON CONFLICT DO NOTHING`,[owner,pairing,name,JSON.stringify(source)]);
+    const catalog=await this.listWithAliases(owner,pairing);
+    const saved=catalog.savedActions.find(action=>action.name===name && action.unit===source.unit &&
+      action.registeredName===source.name && action.available);
+    return saved ? {...saved,pairingId:pairing,status:'saved' as const} : null;
+  }
+
   async prepareNamed(owner:string,pairing:string,name:string) {
     if (!namedActionName.safeParse(name).success) return null;
-    const action=(await this.ownerActions(owner,pairing)).find(item=>item.name===name);
+    const actions=await this.ownerActions(owner,pairing);
+    const alias=(await this.savedAliases(owner,pairing)).find(item=>item.name===name);
+    const action=alias ? actions.find(item=>this.sameSource(item,alias.source)) : actions.find(item=>item.name===name);
     return action ? this.prepare(owner,pairing,DOCKER_START_OPERATION,action) : null;
   }
 

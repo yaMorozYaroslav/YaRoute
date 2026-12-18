@@ -131,7 +131,10 @@ export class McpService {
         const owner=this.connectorOwner();
         const status=await vmPairings.vmPairings().status(owner);
         if (!vmPairings.maintenanceEnabled() || status.status!=='ready' || !('id' in status) || !status.id) return status;
-        return {...status,canInspectWorkerService:await vmPairings.vmMaintenance().canInspect(owner,status.id)};
+        const maintenance=vmPairings.vmMaintenance();
+        const canInspectWorkerService=await maintenance.canInspect(owner,status.id);
+        return {...status,canInspectWorkerService,
+          ...(canInspectWorkerService&&maintenance.namedStartEnabled ? {canSaveOwnerActions:true} : {})};
       }));
       server.registerTool('nyx_vm_pairing_revoke', {
         description: 'Revoke the specified current VM pairing for this authenticated account. A stale ID will not revoke a replacement.',
@@ -178,13 +181,21 @@ export class McpService {
         {pairingId:expectedPairingId,status:'unavailable'}));
       if (maintenance.namedStartEnabled) {
         server.registerTool('nyx_vm_list_owner_actions',{
-          description:'Read fixed admin actions manually installed by the owner on the exact paired VM. No writes or execution.',
+          description:'Read fixed admin actions and their saved panel aliases for this VM. No writes or execution.',
           inputSchema:reqSchema,
           annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
         },async ({expectedPairingId})=>this.safeTool(async ()=>
-          ({pairingId:expectedPairingId,actions:await maintenance.ownerActions(this.connectorOwner(),expectedPairingId)})));
+          maintenance.listWithAliases(this.connectorOwner(),expectedPairingId)));
+        server.registerTool('nyx_vm_save_owner_action_alias',{
+          description:'On explicit panel submit, save a label for one already owner-registered service start. No VM writes, permission grants, or execution.',
+          inputSchema:reqSchema.extend({name:z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),unit:z.enum(['docker.service','containerd.service'])}).strict(),
+          _meta:{ui:{visibility:['app']}},
+          annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+        },async ({expectedPairingId,name,unit})=>this.safeTool(async ()=>
+          (await maintenance.saveAlias(this.connectorOwner(),expectedPairingId,name,unit)) ??
+          {pairingId:expectedPairingId,status:'unavailable'}));
         server.registerTool('nyx_vm_prepare_owner_action',{
-          description:'Propose one manually registered owner action on the exact pairing. Cannot approve or execute it.',
+          description:'Propose one registered owner action or saved alias on the exact pairing. Cannot approve or execute it.',
           inputSchema:reqSchema.extend({name:z.string().max(32)}),
           annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
         },async ({expectedPairingId,name})=>this.safeTool(async ()=>

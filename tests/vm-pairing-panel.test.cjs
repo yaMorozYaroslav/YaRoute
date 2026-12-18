@@ -361,3 +361,30 @@ test('named owner start shows the precise service, name and manifest and require
   args:{id:inspectionId,expectedPairingId:inspectionReady().id,proof}});
  assert.equal(h.node('maintenance-proof').value,'');
 });
+
+test('paste action is opt-in, rejects shell text, and saves without preparing or approving',async()=>{
+ const absent=harness(inspectionReady());
+ absent.responses.push(noInspection());
+ await absent.open();
+ assert.equal(absent.node('action-aliases').hidden,true);
+ const h=harness({...inspectionReady(),canSaveOwnerActions:true});
+ h.responses.push(noInspection());
+ await h.open();
+ assert.equal(h.node('action-aliases').hidden,false);
+ h.node('action-alias-input').value='sudo systemctl start docker.service';
+ await h.fire('action-alias-form','submit');
+ assert.equal(h.calls.length,2);
+ assert.match(h.node('action-alias-status').textContent,/Shell commands are not accepted/);
+ h.node('action-alias-input').value='start-runtime: start containerd.service if stopped';
+ const pairingId=inspectionReady().id;
+ const saved={name:'start-runtime',unit:'containerd.service',registeredName:'runtime',available:true};
+ h.responses.push({...saved,pairingId,status:'saved'},{pairingId,actions:[],savedActions:[saved]});
+ await h.fire('action-alias-form','submit');
+ assert.deepEqual(h.calls.slice(2),[
+  {name:'nyx_vm_save_owner_action_alias',args:{expectedPairingId:pairingId,name:'start-runtime',unit:'containerd.service'}},
+  {name:'nyx_vm_list_owner_actions',args:{expectedPairingId:pairingId}},
+ ]);
+ assert.match(h.node('action-alias-status').textContent,/Nothing ran/);
+ assert.equal(h.node('action-alias-list').textContent,'start-runtime: containerd.service');
+ assert.equal(h.node('action-alias-input').value,'');
+});

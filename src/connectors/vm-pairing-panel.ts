@@ -64,6 +64,18 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
       </div>
       <p id="nyx-vm-maintenance-receipt" hidden></p>
     </section>
+    <section id="nyx-vm-action-aliases" hidden aria-labelledby="nyx-vm-action-aliases-heading">
+      <h3 id="nyx-vm-action-aliases-heading">Admin actions</h3>
+      <p>Save a name for a service start your VM owner already enabled. Saving runs nothing; every use still needs separate approval.</p>
+      <form id="nyx-vm-action-alias-form" autocomplete="off">
+        <label>Paste action <input id="nyx-vm-action-alias-input" type="text" maxlength="96" required spellcheck="false"
+          autocomplete="off" placeholder="start-runtime: start containerd.service if stopped"></label>
+        <button id="nyx-vm-action-alias-save" type="submit">Save action</button>
+      </form>
+      <button id="nyx-vm-action-alias-refresh" type="button">List saved actions</button>
+      <p id="nyx-vm-action-alias-status" role="status" aria-live="polite"></p>
+      <p id="nyx-vm-action-alias-list" style="white-space:pre-line" hidden></p>
+    </section>
     <section aria-labelledby="nyx-vm-admin-ssh-heading">
       <h3 id="nyx-vm-admin-ssh-heading">Owner SSH · Google Cloud</h3>
       <p>For a VM you administer in Google Cloud, open the VM list, select your project and VM, and click SSH. Use sudo only if your Google Cloud and VM account already allow it. NestNyx does not open a shell, grant permissions, or handle SSH credentials.</p>
@@ -137,7 +149,67 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  function inspectionCanDecide(entry){
   return entry?.status==='awaiting_approval'&&Date.parse(entry.expiresAt)>Date.now();
  }
+ function aliasesAvailable(){
+  return inspectionAvailable()&&current.canSaveOwnerActions===true;
+ }
+ function renderAliases(){
+  const available=aliasesAvailable();
+  vmField('action-aliases').hidden=!available;
+  for(const key of ['action-alias-input','action-alias-save','action-alias-refresh'])
+   vmField(key).disabled=busy||!available;
+ }
+ function resetAliases(){
+  vmField('action-alias-input').value='';
+  vmField('action-alias-status').textContent='';
+  vmField('action-alias-list').textContent='';
+  vmField('action-alias-list').hidden=true;
+ }
+ const safeAlias=(entry)=>entry&&typeof entry.name==='string'&&/^[a-z][a-z0-9-]{0,31}$/.test(entry.name)&&
+  ['docker.service','containerd.service'].includes(entry.unit);
+ async function listAliases(expectedPairingId){
+  const result=await call('nyx_vm_list_owner_actions',{expectedPairingId});
+  if(!aliasesAvailable()||current.id!==expectedPairingId||result?.pairingId!==expectedPairingId||
+     !Array.isArray(result.savedActions)||result.savedActions.length>8||!result.savedActions.every(safeAlias))
+   throw new Error('Could not confirm actions');
+  const list=vmField('action-alias-list');
+  list.hidden=false;
+  list.textContent=result.savedActions.length?result.savedActions.map(x=>
+   x.name+': '+x.unit+(x.available===true?'':' (unavailable on this VM)')).join('\n'):'No saved actions on this VM.';
+ }
+ function aliasError(){
+  vmField('action-alias-list').hidden=true;
+  vmField('action-alias-status').textContent='Could not confirm the response. List saved actions before trying again.';
+ }
+ vmField('action-alias-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if(busy||!aliasesAvailable())return;
+  const input=vmField('action-alias-input');
+  const m=/^([a-z][a-z0-9-]{0,31}): start (docker\.service|containerd\.service) if stopped$/.exec(input.value.trim());
+  if(!m){
+   vmField('action-alias-status').textContent='Use: name: start docker.service if stopped. Shell commands are not accepted.';
+   return;
+  }
+  const expectedPairingId=current.id,name=m[1],unit=m[2];
+  return operate(async()=>{
+   const result=await call('nyx_vm_save_owner_action_alias',{expectedPairingId,name,unit});
+   if(!aliasesAvailable()||current.id!==expectedPairingId||result?.pairingId!==expectedPairingId)throw new Error('Pairing changed');
+   if(result.status==='unavailable'){
+    vmField('action-alias-status').textContent='Not saved. This VM must already allow that service start, and the name must be new or an exact match.';
+    return;
+   }
+   if(result.status!=='saved'||result.name!==name||result.unit!==unit)throw new Error('Unexpected save response');
+   input.value='';
+   vmField('action-alias-status').textContent='Saved '+name+' for '+unit+'. Nothing ran.';
+   await listAliases(expectedPairingId);
+  },aliasError);
+ });
+ vmField('action-alias-refresh').addEventListener('click',()=>{
+  if(busy||!aliasesAvailable())return;
+  const id=current.id;
+  return operate(()=>listAliases(id),aliasError);
+ });
  function renderInspection(){
+  renderAliases();
   if(inspectionTimer&&typeof window.clearTimeout==='function')window.clearTimeout(inspectionTimer);
   const available=inspectionAvailable(),entry=exactInspection(),canDecide=!inspectionFault&&inspectionCanDecide(entry);
   maintenance.hidden=!available;
@@ -339,7 +411,7 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  function clearConfirmation(){pendingRevoke=null;confirmPanel.hidden=true;}
  function render(next){
   clearConfirmation();
-  if(next?.id!==current?.id)mField('proof').value='';
+  if(next?.id!==current?.id || next?.canSaveOwnerActions!==current?.canSaveOwnerActions){mField('proof').value='';resetAliases();}
   if(!next||!Object.hasOwn(messages,next.status)||
      (activeStates.includes(next.status)&&(!uuid.test(next.id||'')||typeof next.label!=='string'))){
    current=null;form.hidden=true;idLine.hidden=true;revokeSlot.hidden=true;

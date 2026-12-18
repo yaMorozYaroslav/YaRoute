@@ -230,6 +230,29 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.equal((await read(alice,ownerStart.id)).status,'complete');
     assert.doesNotMatch(JSON.stringify(await read(alice,ownerStart.id)),new RegExp(namedProof));
 
+    const aliasName='wake-runtime';
+    const saveArgs={expectedPairingId:a.id,name:aliasName,unit:action.unit};
+    const save=(user,args=saveArgs)=>checked(user,'nyx_vm_save_owner_action_alias',args);
+    assert.deepEqual((await tools(alice)).find(tool=>tool.name==='nyx_vm_save_owner_action_alias')._meta.ui.visibility,['app']);
+    assert.equal((await save(bob)).status,'unavailable');
+    assert.equal((await save(alice,{...saveArgs,unit:'docker.service'})).status,'unavailable');
+    assert.equal((await save(alice,{...saveArgs,name:action.name})).status,'unavailable');
+    assert.equal((await save(alice)).status,'saved');
+    assert.equal((await save(alice)).status,'saved'); // idempotent exact save
+    assert.deepEqual((await inventoryFor(alice,a)).savedActions,[{
+      name:aliasName,unit:action.unit,registeredName:action.name,available:true,
+    }]);
+    assert.deepEqual((await inventoryFor(bob,a)).savedActions,[]);
+    await claim(a,null,{ownerActions:[action]}); // saving did not queue anything
+    const aliasRequest=await propose(alice,a,aliasName);
+    assert.equal(aliasRequest.status,'awaiting_approval');
+    assert.deepEqual(aliasRequest.action,action);
+    await claim(a,null,{ownerActions:[action]}); // still no executable job
+    assert.equal((await decide(alice,'deny',aliasRequest,a)).status,'denied');
+    await claim(a,null,{ownerActions:[{...action,manifestDigest:'c'.repeat(64)}]});
+    assert.equal((await inventoryFor(alice,a)).savedActions[0].available,false);
+    assert.equal((await propose(alice,a,aliasName)).status,'unavailable'); // no silent rebinding
+
     const replacementRequest=await prepare(alice,a);
     await decide(alice,'approve',replacementRequest,a);
     assert.deepEqual(await pairs.revoke(owners[0],a.id),{revoked:true});
