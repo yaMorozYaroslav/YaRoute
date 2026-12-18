@@ -33,7 +33,7 @@ class DockerStartTests(unittest.TestCase):
         uid = os.geteuid()
         def fstat_as_root(fd):
             st = fstat(fd)
-            return SimpleNamespace(st_mode=st.st_mode, st_uid=0 if st.st_uid == uid else st.st_uid)
+            return SimpleNamespace(st_mode=st.st_mode, st_uid=0 if st.st_uid == uid else st.st_uid, st_gid=0, st_size=st.st_size)
         for obj, name, value in ((worker, "SELECTED_SLOT", "personal"),
                                  (worker, "STATE", loc), (worker, "state_path", lambda: None),
                                  (worker, "private_directory", lambda *_: None),
@@ -75,3 +75,44 @@ class DockerStartTests(unittest.TestCase):
             with patch.object(worker.subprocess, "run") as process:
                 worker.start_docker_service(self.job, self.pair)
                 process.assert_not_called()
+
+    def test_owner_manifest_requires_exact_proof_and_rejects_changes(self):
+        path = worker.STATE / "owner-actions.json"
+        path.write_text('{"version":1,"starts":{"runtime":"containerd.service"}}')
+        path.chmod(0o600)
+        verified = worker.owner_action_catalog()
+        self.assertEqual(len(verified), 1)
+        action = verified[0]
+        job = dict(self.job, operation="start_named_service", action=action)
+        message = (f"nestnyx-dev/admin/manifest/v1\nruntime\ncontainerd.service\n{action['manifestDigest']}\n"
+                   f"{self.pair}\n{job['id']}\n{job['expiresAt']}\n")
+        with patch.object(worker, "service_state") as show:
+            with self.assertRaises(worker.WorkerError):
+                worker.start_named_service(job, self.pair)
+            show.assert_not_called()
+        job["proof"] = hmac.new(self.key, message.encode("ascii"), hashlib.sha256).hexdigest()
+        with patch.object(worker, "service_state", side_effect=[
+            {"activeState": "inactive", "subState": "dead"}, {"activeState": "active", "subState": "running"},
+        ]), patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(worker.start_named_service(job, self.pair)["activeState"], "active")
+            self.assertEqual(run.call_args.args[0],
+                             ["/usr/bin/systemctl", "--no-ask-password", "start", "--", "containerd.service"])
+            with self.assertRaises(worker.WorkerError):
+                worker.start_named_service(job, self.pair)
+            run.assert_called_once()
+        path.write_text('{"version":1,"starts":{"runtime":"docker.service"}}')
+        with patch.object(worker, "service_state") as show:
+            with self.assertRaises(worker.WorkerError):
+                worker.start_named_service(job, self.pair)
+            show.assert_not_called()
+
+    def test_owner_manifest_rejects_bad_permissions_duplicate_names_and_non_catalog_units(self):
+        path = worker.STATE / "owner-actions.json"
+        path.write_text('{"version":1,"starts":{"x":"docker.service","x":"containerd.service"}}')
+        path.chmod(0o600)
+        self.assertEqual(worker.owner_action_catalog(), [])
+        path.write_text('{"version":1,"starts":{"x":"ssh.service"}}')
+        self.assertEqual(worker.owner_action_catalog(), [])
+        path.write_text('{"version":1,"starts":{"x":"docker.service"}}')
+        path.chmod(0o644)
+        self.assertEqual(worker.owner_action_catalog(), [])

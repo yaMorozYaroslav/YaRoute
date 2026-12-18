@@ -200,6 +200,36 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.equal((await read(alice,docker.id)).operation,'start_docker_service');
     assert.equal((await read(alice,docker.id)).status,'complete');
 
+    assert.ok(!(await tools(alice)).some(tool=>tool.name==='nyx_vm_list_owner_actions'));
+    maintenance.namedStartEnabled=true;
+    const action={name:'start-my-runtime',unit:'containerd.service',manifestDigest:'a'.repeat(64)};
+    const inventoryFor=(user,pair)=>checked(user,'nyx_vm_list_owner_actions',{expectedPairingId:pair.id});
+    const propose=(user,pair,name)=>checked(user,'nyx_vm_prepare_owner_action',{expectedPairingId:pair.id,name});
+    assert.deepEqual((await inventoryFor(alice,a)).actions,[]);
+    assert.equal((await propose(alice,a,action.name)).status,'unavailable');
+    assert.equal((await worker(a,'maintenance/claim',{ownerActions:[{...action,unit:'ssh.service'}]})).status,401);
+    assert.equal((await worker(a,'maintenance/claim',{ownerActions:[action]},b.credential)).status,401);
+    await claim(a,null,{ownerActions:[action]});
+    assert.deepEqual((await inventoryFor(alice,a)).actions,[action]);
+    assert.deepEqual((await inventoryFor(bob,a)).actions,[]);
+    assert.equal((await propose(bob,a,action.name)).status,'unavailable');
+    const ownerStart=await propose(alice,a,action.name);
+    assert.equal(ownerStart.operation,'start_named_service');
+    assert.deepEqual(ownerStart.action,action);
+    assert.equal((await decide(alice,'approve',ownerStart,a)).status,'awaiting_approval');
+    await claim(a,null,{ownerActions:[action]});
+    const namedProof=secret();
+    assert.equal((await checked(alice,'nyx_vm_maintenance_approve',
+      {id:ownerStart.id,expectedPairingId:a.id,proof:namedProof})).status,'pending');
+    await claim(a,null,{dockerStartReady:true});
+    await claim(a,null,{ownerActions:[{...action,manifestDigest:'b'.repeat(64)}]});
+    await claim(a,{id:ownerStart.id,operation:'start_named_service',action,proof:namedProof,
+      expiresAt:ownerStart.expiresAt},{ownerActions:[action]});
+    await claim(a,null,{ownerActions:[action]});
+    assert.equal((await worker(a,'maintenance/complete',{...receipt,id:ownerStart.id})).status,200);
+    assert.equal((await read(alice,ownerStart.id)).status,'complete');
+    assert.doesNotMatch(JSON.stringify(await read(alice,ownerStart.id)),new RegExp(namedProof));
+
     const replacementRequest=await prepare(alice,a);
     await decide(alice,'approve',replacementRequest,a);
     assert.deepEqual(await pairs.revoke(owners[0],a.id),{revoked:true});

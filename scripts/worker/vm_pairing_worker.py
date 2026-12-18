@@ -11,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import selectors
 import stat
 import subprocess
 import sys
@@ -33,6 +34,8 @@ UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.ASCII)
 SECRET = re.compile(r"[a-f0-9]{64}", re.ASCII)
 MAINTENANCE_ACTION = "inspect_worker_service"
 DOCKER_START_ACTION = "start_docker_service"
+NAMED_START_ACTION = "start_named_service"
+NAMED_UNITS = frozenset({"docker.service", "containerd.service"})
 ACTIVE_STATES = frozenset({
     "active", "reloading", "inactive", "failed", "activating", "deactivating",
     "maintenance", "refreshing", "unknown",
@@ -186,7 +189,7 @@ def prepare():
 def request(pairing, operation, secret, body):
     validate_id(pairing)
     if (operation not in {"enroll", "heartbeat", "claim", "complete",
-                          "maintenance/claim", "maintenance/complete"}
+                          "maintenance/claim", "maintenance/complete", "workspace/claim", "workspace/complete"}
             or not SECRET.fullmatch(secret)):
         raise WorkerError("Invalid worker operation or credential.")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
@@ -210,10 +213,12 @@ def request(pairing, operation, secret, body):
     return result
 
 
-def heartbeat_response(pairing, secret, passed, *, maintenance_ready=False):
+def heartbeat_response(pairing, secret, passed, *, maintenance_ready=False, workspace_ready=False):
     body = {"offlineSelfTestPassed": passed}
     if maintenance_ready:
         body["maintenanceReady"] = True
+    if workspace_ready:
+        body["workspaceReady"] = True
     result = request(pairing, "heartbeat", secret, body)
     if result.get("accepted") is not True or type(result.get("canRunJobs")) is not bool:
         raise WorkerError("Heartbeat was not accepted.")
@@ -408,12 +413,53 @@ def service_state(ident, unit):
     return receipt
 
 
-def start_docker_service(job, pairing):
+def owner_action_catalog():
+    """The owner installs a private per-slot manifest. No remote writes to it."""
+    if SELECTED_SLOT is None or os.geteuid() != 0:
+        return []
+    def strict_object(entries):
+        value = dict(entries)
+        if len(value) != len(entries):
+            raise ValueError("Duplicate manifest key")
+        return value
+    try:
+        state_path()
+        with os.fdopen(os.open(STATE / "owner-actions.json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 2048):
+                return []
+            raw = f.read(2049)
+        data = json.loads(raw.decode("ascii"), object_pairs_hook=strict_object)
+        if len(raw) > 2048 or not isinstance(data, dict) or set(data) != {"version", "starts"}:
+            return []
+        entries = data["starts"]
+        if type(data["version"]) is not int or data["version"] != 1 or not isinstance(entries, dict) or len(entries) > 8:
+            return []
+        if any(not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) or not isinstance(unit, str)
+               or unit not in NAMED_UNITS for name, unit in entries.items()):
+            return []
+        digest = hashlib.sha256(raw).hexdigest()
+        return [{"name": name, "unit": unit, "manifestDigest": digest} for name, unit in sorted(entries.items())]
+    except (OSError, UnicodeError, ValueError, WorkerError):
+        return []
+
+
+def start_named_service(job, pairing):
+    """Dispatched only for exact locally registered manifest and proof."""
+    return start_docker_service(job, pairing, job.get("action"), named=True)
+
+
+def start_docker_service(job, pairing, action=None, *, named=False):
     """Bounded admin action; validate and durably consume the owner's proof first."""
-    if (SELECTED_SLOT is None or os.geteuid() != 0
-            or set(job) != {"id", "operation", "expiresAt", "proof"}
-            or job.get("operation") != DOCKER_START_ACTION):
+    fields = {"id", "operation", "expiresAt", "proof"} | ({"action"} if named else set())
+    operation = NAMED_START_ACTION if named else DOCKER_START_ACTION
+    if (SELECTED_SLOT is None or os.geteuid() != 0 or not isinstance(job, dict)
+            or set(job) != fields or job.get("operation") != operation):
         raise WorkerError("Docker start is not authorized.")
+    if named and (not isinstance(action, dict) or action not in owner_action_catalog()):
+        raise WorkerError("Owner action is no longer installed.")
+    unit = action["unit"] if named else "docker.service"
     ident = validate_id(job["id"])
     pairing = validate_id(pairing)
     expires = job["expiresAt"]
@@ -432,6 +478,9 @@ def start_docker_service(job, pairing):
                 or not SECRET.fullmatch(key)):
             raise WorkerError("Docker approval key unavailable.")
     message = f"nestnyx-dev/admin/v1\n{DOCKER_START_ACTION}\n{pairing}\n{ident}\n{expires}\n"
+    if named:
+        message = (f"nestnyx-dev/admin/manifest/v1\n{action['name']}\n{unit}\n{action['manifestDigest']}\n"
+                   f"{pairing}\n{ident}\n{expires}\n")
     expected = hmac.new(bytes.fromhex(key), message.encode("ascii"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(proof, expected):
         raise WorkerError("Docker approval was not verified.")
@@ -453,20 +502,22 @@ def start_docker_service(job, pairing):
         os.close(fd)
     if time.time() >= until:
         raise WorkerError("Docker approval expired.")
-    receipt = service_state(ident, "docker.service")
+    receipt = service_state(ident, unit)
     if receipt["activeState"] not in {"inactive", "failed"}:
         return receipt
     if time.time() >= until:
         raise WorkerError("Docker approval expired.")
+    if named and action not in owner_action_catalog():
+        raise WorkerError("Owner action was changed before execution.")
     result = subprocess.run(
-        ["/usr/bin/systemctl", "--no-ask-password", "start", "--", "docker.service"],
+        ["/usr/bin/systemctl", "--no-ask-password", "start", "--", unit],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env={"PATH": "/usr/bin:/bin", "LANG": "C"}, timeout=30, check=False,
     )
     if result.returncode:
         # A nonzero start is not a successful receipt.
         return {"id": ident, "activeState": "unknown", "subState": "unknown"}
-    return service_state(ident, "docker.service")
+    return service_state(ident, unit)
 
 
 def running_heartbeat(state, passed, negotiated):
@@ -490,16 +541,20 @@ def running_heartbeat(state, passed, negotiated):
     return reply, bool(capable and offer)
 
 
-def maintenance_tick(state, pending, allowed, docker_offered=False):
+def maintenance_tick(state, pending, allowed, docker_offered=False, named_offered=False):
     if not allowed:
         return None  # Discard a receipt if the pairing/preview is no longer authorized.
     if pending is not None:
         return pending
-    docker_ready = bool(docker_offered and SELECTED_SLOT and os.geteuid() == 0
+    locally_ready = bool(SELECTED_SLOT and os.geteuid() == 0
                         and (STATE / "docker-approval-key").is_file()
                         and (STATE / "docker-approval-used").is_dir())
-    claim = request(state["id"], "maintenance/claim", state["worker"],
-                    {"dockerStartReady": True} if docker_ready else {})
+    docker_ready = bool(docker_offered and locally_ready)
+    registered = owner_action_catalog() if named_offered and locally_ready else []
+    options = {"dockerStartReady": True} if docker_ready else {}
+    if named_offered:
+        options["ownerActions"] = registered
+    claim = request(state["id"], "maintenance/claim", state["worker"], options)
     if set(claim) != {"job"}:
         raise WorkerError("Unexpected maintenance claim.")
     job = claim["job"]
@@ -511,7 +566,162 @@ def maintenance_tick(state, pending, allowed, docker_offered=False):
         except (WorkerError, ValueError, OSError, subprocess.SubprocessError):
             # Report unknown rather than retry an uncertain start or expose details.
             return {"id": validate_id(job.get("id")), "activeState": "unknown", "subState": "unknown"}
+    if isinstance(job, dict) and job.get("operation") == NAMED_START_ACTION:
+        if not named_offered or job.get("action") not in registered:
+            raise WorkerError("Unnegotiated owner action; not executed.")
+        try:
+            return start_named_service(job, state["id"])
+        except (WorkerError, ValueError, OSError, subprocess.SubprocessError):
+            return {"id": validate_id(job.get("id")), "activeState": "unknown", "subState": "unknown"}
     return None if job is None else inspect_worker_service(job)
+
+
+WORKSPACE_PROBE = r"""
+import errno, os, socket, sys
+if not os.geteuid() or os.geteuid() != int(sys.argv[1]) or os.getcwd() != '/work':
+    raise SystemExit(1)
+for path in ('/home', '/root', '/etc', '/var', '/run/docker.sock', '/run/credentials',
+             '/var/lib/nyx-vm-worker-slots', '/var/lib/nyx-vm-pairing-slots', '/usr/local'):
+    if os.access(path, os.R_OK):
+        raise SystemExit(1)
+for factory in (lambda: socket.socket(socket.AF_INET),lambda: socket.socket(socket.AF_INET6),
+                lambda: socket.socket(socket.AF_UNIX),socket.socketpair):
+    try:
+        obj=factory()
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES):
+            raise SystemExit(1)
+    else:
+        obj.close() if hasattr(obj, 'close') else [sock.close() for sock in obj]
+        raise SystemExit(1)
+with open('/work/preflight','x') as out:
+    out.write('ephemeral')
+print('NYX_WORKSPACE_ISOLATION_OK')
+"""
+
+
+def local_workspace_root():
+    if not SELECTED_SLOT or os.geteuid() != 0:
+        raise WorkerError("Workspace pilot requires a named owner slot.")
+    state_path()
+    marker = (STATE / "workspace-preview").lstat()
+    if not stat.S_ISREG(marker.st_mode) or marker.st_uid != 0 or stat.S_IMODE(marker.st_mode) != 0o600 or marker.st_size:
+        raise WorkerError("Workspace pilot is not opted in locally.")
+    root = STATE / "workspace-root"
+    private_directory(root, 0, 0o755, 0)
+    required_dirs = {"usr", "work", "tmp", "proc", "dev", "run"}
+    links = {"bin":"usr/bin", "lib":"usr/lib", "lib64":"usr/lib64"}
+    if {p.name for p in root.iterdir()} != required_dirs | set(links):
+        raise WorkerError("Unexpected workspace root layout.")
+    for name in required_dirs:
+        private_directory(root/name, 0, 0o755, 0)
+        if any((root/name).iterdir()):
+            raise WorkerError("Workspace root base must be empty.")
+    for name, target in links.items():
+        item = root/name
+        info=item.lstat()
+        if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or os.readlink(item) != target:
+            raise WorkerError("Unexpected workspace system link.")
+    return root
+
+
+def workspace_process(command=None):
+    root=local_workspace_root()
+    user=worker_identity()
+    unit="nyx-workspace-"+str(uuid4())+".service"
+    argv=["/usr/bin/systemd-run","--quiet","--wait","--pipe","--collect",f"--unit={unit}",
+          "--property=Type=exec","--property=RuntimeMaxSec=12","--property=TimeoutStopSec=3",
+          "--property=KillMode=control-group","--property=TasksMax=12","--property=MemoryMax=128M",
+          "--property=CPUQuota=50%","--property=LimitFSIZE=4194304","--property=LimitNOFILE=64",
+          f"--property=User={user.pw_uid}",f"--property=Group={user.pw_gid}",
+          f"--property=RootDirectory={root}","--property=WorkingDirectory=/work",
+          "--property=BindReadOnlyPaths=/usr:/usr:norbind", "--property=MountAPIVFS=yes",
+          "--property=TemporaryFileSystem=/work:rw,nosuid,nodev,size=16M,mode=1777 /tmp:rw,nosuid,nodev,size=4M,mode=1777",
+          "--property=InaccessiblePaths=-+/usr/local -+/run", "--property=ProtectSystem=strict",
+          "--property=ReadWritePaths=+/work +/tmp",
+          "--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=",
+          "--property=PrivateNetwork=yes","--property=PrivateIPC=yes","--property=PrivateDevices=yes",
+          "--property=ProtectHome=yes","--property=ProtectProc=invisible","--property=ProcSubset=pid",
+          "--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectControlGroups=yes",
+          "--property=RestrictNamespaces=yes","--property=RestrictSUIDSGID=yes","--property=IPAddressDeny=any",
+          "--property=SystemCallArchitectures=native","--property=SystemCallErrorNumber=EPERM",
+          "--property=SystemCallFilter=~socket socketpair io_uring_setup io_uring_enter io_uring_register ptrace process_vm_readv process_vm_writev bpf perf_event_open keyctl add_key request_key pidfd_getfd",
+          "--","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","HOME=/work","TMPDIR=/tmp"]
+    argv += (["/usr/bin/python3","-I","-c",WORKSPACE_PROBE,str(user.pw_uid)] if command is None else
+             ["/usr/bin/bash","--noprofile","--norc","-s"])
+    env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
+    # Send command on stdin, not via argv, unit properties or logs. Always drain and cap both outputs.
+    with tempfile.TemporaryFile() as inp:
+        if command is not None:
+            inp.write(command.encode("utf-8") + b"\n")
+        inp.seek(0)
+        with subprocess.Popen(argv,stdin=inp,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env) as proc:
+            try:
+                output={"stdout":bytearray(),"stderr":bytearray()}
+                deadline=time.monotonic()+22
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdout,selectors.EVENT_READ,"stdout")
+                    selector.register(proc.stderr,selectors.EVENT_READ,"stderr")
+                    while selector.get_map():
+                        remaining=deadline-time.monotonic()
+                        if remaining<=0:
+                            raise subprocess.TimeoutExpired("workspace",22)
+                        for event,_ in selector.select(remaining):
+                            chunk=os.read(event.fd,4096)
+                            if not chunk:
+                                selector.unregister(event.fileobj)
+                            else:
+                                seen=output[event.data]
+                                seen.extend(chunk[:max(0,2048-len(seen))])
+                code=proc.wait(timeout=max(0.01,deadline-time.monotonic()))
+                return min(255, code if code>=0 else 128-code),bytes(output["stdout"]),bytes(output["stderr"])
+            except BaseException:
+                proc.kill()
+                try:
+                    subprocess.run(["/usr/bin/systemctl","stop","--",unit],stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8,env=env,check=False)
+                except (OSError,subprocess.SubprocessError):
+                    pass
+                raise
+
+
+def workspace_tick(state, pending, heartbeat_reply, maintenance_negotiated):
+    if heartbeat_reply.get("workspacePreview") is not True:
+        return None
+    if pending is None:
+        check=workspace_process()
+        if check != (0,b"NYX_WORKSPACE_ISOLATION_OK\n",b""):
+            return None
+        response=heartbeat_response(state["id"],state["worker"],True,
+                                     maintenance_ready=maintenance_negotiated,workspace_ready=True)
+        if response.get("workspacePreview") is not True:
+            return None
+        reply=request(state["id"],"workspace/claim",state["worker"],{})
+        job=reply.get("job")
+        if set(reply)!={"job"} or (job is not None and (not isinstance(job,dict) or
+                set(job)!={"id","operation","command"} or job["operation"]!="workspace_shell")):
+            raise WorkerError("Unexpected workspace request.")
+        if job is None:
+            return None
+        ident=validate_id(job["id"])
+        command=job["command"]
+        if not isinstance(command,str) or not command.strip() or "\x00" in command or len(command.encode("utf-8"))>4096:
+            raise WorkerError("Invalid workspace payload; not executed.")
+        try:
+            code,stdout,stderr=workspace_process(command)
+            pending={"id":ident,"exitCode":code,
+                     "stdout":stdout.decode("utf-8","replace").replace("\x00","?"),
+                     "stderr":stderr.decode("utf-8","replace").replace("\x00","?")}
+        except (WorkerError,OSError,ValueError,subprocess.SubprocessError):
+            # A timeout may leave side effects within the disposable sandbox. Do not retry.
+            pending={"id":ident,"exitCode":125,"stdout":"","stderr":"Local workspace execution was not confirmed."}
+    try:
+        reply=request(state["id"],"workspace/complete",state["worker"],pending)
+        return None if reply.get("accepted") is True else pending
+    except WorkerError as exc:
+        return None if str(exc).endswith(("(HTTP 401).","(HTTP 404).")) else pending
+    except (OSError,ValueError):
+        return pending
 
 
 def serve():
@@ -521,6 +731,7 @@ def serve():
     pairing, key = state["id"], state["worker"]
     pending = None
     maintenance_pending = None
+    workspace_pending = None
     maintenance_negotiated = False
     while True:
         initial = None
@@ -547,7 +758,8 @@ def serve():
         if initial is not None:
             try:
                 allowed = passed and maintenance_negotiated and initial.get("canInspectWorkerService") is True
-                maintenance_pending = maintenance_tick(state, maintenance_pending, allowed, initial.get("dockerStartPreview") is True)
+                maintenance_pending = maintenance_tick(state, maintenance_pending, allowed, initial.get("dockerStartPreview") is True,
+                                                       initial.get("namedStartPreview") is True)
                 if maintenance_pending is not None:
                     result = request(pairing, "maintenance/complete", key, maintenance_pending)
                     if result.get("accepted") is not True:
@@ -559,6 +771,13 @@ def serve():
                 print("Maintenance preview not currently available.", file=sys.stderr, flush=True)
             except (OSError, ValueError, subprocess.SubprocessError):
                 print("Maintenance connection temporarily unavailable.", file=sys.stderr, flush=True)
+        if initial is None:
+            workspace_pending = None
+        else:
+            try:
+                workspace_pending=workspace_tick(state,workspace_pending,initial,maintenance_negotiated)
+            except (WorkerError,OSError,ValueError,subprocess.SubprocessError):
+                workspace_pending=None
         time.sleep(20)
 
 

@@ -342,3 +342,22 @@ test('Docker start displays its action and accepts only a request-specific owner
  assert.equal(h.node('maintenance-proof').value,'');
  assert.equal(h.node('maintenance-proof-line').hidden,true);
 });
+
+test('named owner start shows the precise service, name and manifest and requires proof',async()=>{
+ const h=harness(inspectionReady());
+ const action={name:'start-runtime',unit:'containerd.service',manifestDigest:'a'.repeat(64)};
+ const named=inspectionView('awaiting_approval',{operation:'start_named_service',action});
+ h.responses.push(named);
+ await h.open();
+ assert.match(h.node('maintenance-operation').textContent,/start-runtime: start containerd\.service/);
+ assert.equal(h.node('maintenance-manifest').textContent,'Manifest SHA-256: '+action.manifestDigest);
+ await h.fire('maintenance-approve');
+ assert.equal(h.calls.length,2);
+ const proof='b'.repeat(64);
+ h.node('maintenance-proof').value=proof;
+ h.responses.push({...named,status:'pending'});
+ await h.fire('maintenance-approve');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_maintenance_approve',
+  args:{id:inspectionId,expectedPairingId:inspectionReady().id,proof}});
+ assert.equal(h.node('maintenance-proof').value,'');
+});
