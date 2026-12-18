@@ -65,11 +65,11 @@ fieldset{border:1px solid #8885;border-radius:7px;margin:7px 0}
 #nyx-add{background:#087e52;color:white;border:1px solid #087e52;border-radius:12px;width:42px;height:42px;font-size:26px;display:flex;align-items:center;justify-content:center;line-height:1}
 #nyx-add:hover{background:#066841}
 #nyx-add-menu[hidden],#new-github-container[hidden],#nyx-private-read-controls[hidden]{display:none}
-#nyx-add-menu{position:absolute;right:10px;top:calc(100% + 6px);z-index:20;width:min(280px,calc(100% - 20px));box-sizing:border-box;padding:6px;border:1px solid var(--nyx-border);border-radius:14px;background:Canvas;color:CanvasText;box-shadow:0 12px 32px #0004}
+#nyx-add-menu{position:absolute;right:10px;top:calc(100% + 6px);z-index:20;width:min(280px,calc(100% - 20px));box-sizing:border-box;padding:6px;border:1px solid var(--nyx-border);border-radius:14px;background:light-dark(#fff,#181c21);color:light-dark(#172027,#f0f4f6);border-color:light-dark(#a6b0b7,#64717c);box-shadow:0 12px 32px #0006}
 #nyx-provider-choices{display:flex;flex-direction:column;gap:3px}
-#nyx-provider-choices button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:transparent;font-weight:600}
+#nyx-provider-choices button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:inherit;font-weight:600}
 #nyx-provider-choices button[hidden]{display:none}
-#nyx-provider-choices button:hover,#nyx-provider-choices button:focus-visible{background:color-mix(in srgb,var(--nyx-accent) 15%,Canvas)}
+#nyx-provider-choices button:hover,#nyx-provider-choices button:focus-visible{background:color-mix(in srgb,var(--nyx-accent) 18%,light-dark(#fff,#181c21))}
 #nyx-provider-choices small{display:block;font-size:12px;font-weight:400;opacity:.7}
 .nyx-provider-group,#nyx-import-banner{scroll-margin-top:12px}
 .nyx-provider-group{border:1px solid #92929255;border-radius:12px;margin:9px 0}
@@ -104,7 +104,6 @@ body{max-width:900px;padding:clamp(10px,2.8vw,22px);line-height:1.45}
 .nyx-logo img{width:100%!important;height:100%!important;object-fit:cover!important;border-radius:50%;display:block}
 #nyx-account-bar .session-switch{font-size:12px;padding:6px 9px;border-radius:8px;border:1px solid var(--nyx-border);margin-top:7px}
 #nyx-account-bar .session-reference{font:11px ui-monospace,monospace;opacity:.68;margin-top:4px;overflow-wrap:anywhere}
-#nyx-account-bar .account-picker button{font-size:12px}
 #nyx-account-bar .session-label{overflow-wrap:anywhere}
 #nyx-account-bar .session-person{display:flex;align-items:center;gap:11px;margin:8px 0 2px}
 #nyx-account-bar .session-avatar{height:42px;width:42px;min-width:42px;border-radius:50%;border:2px solid var(--nyx-accent);background:#138a82;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:750;overflow:hidden}
@@ -118,14 +117,10 @@ body{max-width:900px;padding:clamp(10px,2.8vw,22px);line-height:1.45}
 #nyx-switch-help{border:1px solid var(--nyx-border);border-radius:10px;padding:9px 11px;margin-top:8px;font-size:12px}
 #nyx-session-account-state{font-size:12px;font-weight:650;margin:3px 0;color:var(--nyx-fg,inherit)}
 
-#nyx-account-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,205px);gap:13px;padding:14px;border:1px solid var(--nyx-border);border-radius:14px;background:var(--nyx-surface);margin-bottom:17px}
+#nyx-account-bar{display:block;padding:14px;border:1px solid var(--nyx-border);border-radius:14px;background:var(--nyx-surface);margin-bottom:17px}
 #nyx-account-bar .kicker{font-size:11px;opacity:.7;text-transform:uppercase;letter-spacing:.06em}
 #nyx-account-bar .session-label{font-weight:700;font-size:15px}
-#nyx-account-bar .account-detail{font-size:12px;opacity:.78;overflow-wrap:anywhere;margin-top:5px}
-#nyx-account-bar .account-picker{display:flex;flex-direction:column;gap:5px}
 #nyx-account-bar label{font-size:12px}
-#nyx-account-bar select,#nyx-google-shortcut{width:100%;box-sizing:border-box;border-radius:9px;min-height:38px}
-#nyx-google-shortcut{border-color:var(--nyx-accent)}
 #nyx-import-launch{border:2px solid var(--nyx-accent);font-weight:750;min-height:46px;flex:none}
 #nyx-import-banner[hidden]{display:none}
 #nyx-import-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
@@ -138,7 +133,7 @@ body{max-width:900px;padding:clamp(10px,2.8vw,22px);line-height:1.45}
 .nyx-provider-list .card.nyx-selected{border-color:var(--nyx-accent);box-shadow:inset 3px 0 var(--nyx-accent)}
 .nyx-provider-list .nyx-connection-detail{opacity:.76;font-size:12px;overflow-wrap:anywhere}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--nyx-accent);outline-offset:2px}
-@media(max-width:520px){#nyx-account-bar{grid-template-columns:1fr}#nyx-quick>.muted{display:none}}
+@media(max-width:520px){#nyx-quick>.muted{display:none}}
 </style></head>
 <body>
 <div id="nyx-quick">
@@ -149,13 +144,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 <button type="button" data-open="nyx-google-group" ${publicMegaOnly ? 'hidden' : ''}>🌈 Google Drive<small>Connect your own Google Drive</small></button>
 <button type="button" data-open="nyx-mega-group">🗄️ MEGA<small>Connect your own MEGA account</small></button>
 <button type="button" data-open="nyx-rclone-group" ${publicTenantStorage ? 'hidden' : ''}>🧰 Existing Rclone<small>View private configuration metadata</small></button>
-<button type="button" id="nyx-import-all" data-open="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
 <button type="button" data-open="nyx-github-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
 ${vmPairingEnabled ? vmAddChoice : ''}
+<button type="button" id="nyx-import-all" data-open="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
 </div>
 </div>
 </div>
-<div id="nyx-account-bar" aria-label="Current session and selected storage account">
+<div id="nyx-account-bar" aria-label="Current authenticated Google login">
  <div><div class="kicker">Current Google login for this panel</div>
  <div id="nyx-session-account-state" role="status" aria-live="polite">Identifying the OAuth connection…</div>
  <div class="session-person"><span class="session-avatar" id="nyx-session-avatar" aria-label="Google profile avatar unavailable">G</span>
@@ -168,7 +163,7 @@ ${vmPairingEnabled ? vmAddChoice : ''}
  <div id="nyx-login-add-help" hidden role="region" aria-label="Add a Google login">
  <strong>Keep your existing account connected.</strong>
  <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
- <p>ChatGPT owns the Google login picker. NestNyx cannot start that native picker inside an MCP Apps iframe. This panel's cloud-account selector only shows storage authorized to the current login.</p>
+ <p>ChatGPT owns the Google login picker. NestNyx cannot start that native picker inside an MCP Apps iframe. The connections below are scoped to this login.</p>
  </div>
  <div id="nyx-switch-help" hidden role="region" aria-label="How multi-account views work">
  <strong>Both Google logins remain independently connected.</strong>
@@ -180,13 +175,6 @@ ${vmPairingEnabled ? vmAddChoice : ''}
  ${publicTenantStorage ? '<p>View linked Google accounts opens one combined read-only viewer from a signed three-minute snapshot from each linked account. It does not change the active login.</p>' : ''}
  <p>Manage native logins under ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts, when available.</p>
  </div>
- <p class="account-detail" id="nyx-active-identity">No active cloud account selected.</p>
- </div>
- <div class="account-picker">
- <label for="nyx-account-select">Storage connection within this Google login</label>
- <select id="nyx-account-select" aria-label="Switch between your authorized storage accounts"><option value="">No active account</option></select>
- <p class="muted">This selector chooses one storage remote within the signed-in Google login. This storage selector does not change the signed-in Google account.</p>
- <button id="nyx-google-shortcut" type="button" ${publicMegaOnly ? 'disabled title="Google Drive is disabled in MEGA-only mode"' : ''}>Connect Google Drive</button>
  </div>
 </div>
 
@@ -194,10 +182,6 @@ ${vmPairingEnabled ? vmAddChoice : ''}
 <header>
 <div class="warn">GitHub permissions and repository writes require explicit grants. No default-branch writes, workflow dispatch, credential editing, billing or infrastructure actions.</div></header>
 <h2>Connections</h2>
-<section id="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'} aria-label="Import local Rclone configuration">
- <div><strong>📂 Import all my Rclone remotes</strong><p class="muted">Choose one local rclone.conf file. NestNyx stages supported Google Drive and MEGA connections for the Google login shown above. No credentials go through ChatGPT messages.</p></div>
- <button id="nyx-import-launch" type="button">Choose rclone.conf</button>
-</section>
 ${vmPairingEnabled ? VM_PAIRING_PANEL_HTML : ''}
 <details class="nyx-provider-group" id="nyx-google-group"><summary>🌈 Google Drive <span class="nyx-provider-count" id="nyx-google-count">Loading</span></summary>
 <div class="nyx-provider-list"><div class="row" id="tenant-google-create" hidden><label>Name <input id="tenant-google-name" type="text" maxlength="80" placeholder="My Google Drive"></label><button type="button" id="tenant-google-add">Create Google connection</button></div><div id="tenant-google-list" aria-live="polite"></div><div id="nyx-google-list" ${publicTenantStorage ? 'hidden' : ''} aria-live="polite">Checking configured remotes…</div></div></details>
@@ -221,6 +205,10 @@ ${vmPairingEnabled ? VM_PAIRING_PANEL_HTML : ''}
 <div class="row" style="justify-content:space-between"><h2>GitHub connections</h2><div class="row"><button id="nyx-add-github" type="button">Add GitHub</button><button id="refresh" type="button">Refresh GitHub</button></div></div>
 <div id="connection-list" aria-live="polite">Loading…</div>
 </div></details>
+<section id="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'} aria-label="Import local Rclone configuration">
+ <div><strong>📂 Import all my Rclone remotes</strong><p class="muted">Choose one local rclone.conf file. NestNyx stages supported Google Drive and MEGA connections for the Google login shown above. No credentials go through ChatGPT messages.</p></div>
+ <button id="nyx-import-launch" type="button">Choose rclone.conf</button>
+</section>
 <div id="message" role="status" aria-live="polite"></div>
 <script>
 (function(){
@@ -437,29 +425,12 @@ async function refreshSessionIdentity(){
    avatar.setAttribute('aria-label','Google profile avatar unavailable');
  }
 }
-function updateAccountSelector(connections){
+function reconcileSelectedStorage(connections){
  const active=connections.filter(x=>(x.provider==='google-drive'||x.provider==='mega')&&x.status==='active');
  if(!active.some(x=>x.id===selectedTenantAccount))selectedTenantAccount=active[0]?.id||'';
- const select=document.getElementById('nyx-account-select');select.replaceChildren();
- if(!active.length){
-   const o=el('option','No active cloud accounts');o.value='';select.append(o);select.disabled=true;
- }else{
-   select.disabled=false;
-   for(const item of active){
-     const o=el('option',item.displayName+' · '+(item.provider==='mega'?'MEGA':'Google Drive'));
-     o.value=item.id;o.selected=item.id===selectedTenantAccount;select.append(o);
-   }
- }
- const chosen=active.find(x=>x.id===selectedTenantAccount);
- document.getElementById('nyx-active-identity').textContent=chosen
-   ?'Selected storage: '+chosen.displayName+(chosen.provider==='mega' &&
-      typeof chosen.externalAccountId==='string' && chosen.externalAccountId.includes('@')
-      ?' ('+chosen.externalAccountId+')':'')+
-     '. Account selection never changes your authenticated NestNyx user.'
-   :'No active cloud account selected. Add and verify an account below.';
 }
 function renderTenant(connections){
- updateAccountSelector(connections);
+ reconcileSelectedStorage(connections);
  for(const [provider,label] of [['google-drive','google'],['mega','mega']]){
   const host=document.getElementById('tenant-'+label+'-list');
   host.replaceChildren();
@@ -1149,16 +1120,6 @@ document.getElementById('nyx-open-linked-login').addEventListener('submit',async
  }catch{
    show('Ask in chat: Open '+app+' Connections for '+email+'.',true);
  }
-});
-document.getElementById('nyx-account-select').addEventListener('change',e=>{
- selectedTenantAccount=e.target.value;refreshTenantStorage();
-});
-document.getElementById('nyx-google-shortcut').addEventListener('click',()=>{
- if(publicMegaOnly)return show('Google Drive onboarding requires enabling the multi-provider deployment.',true);
- document.getElementById('nyx-google-group').open=true;
- document.getElementById('tenant-google-create').hidden=!tenantToolsAvailable;
- document.getElementById('tenant-google-name').focus();
- show('Create a Google Drive connection, enter its folder ID, and press Google OAuth sign-in. Consent opens securely in your browser.');
 });
 document.getElementById('refresh').addEventListener('click',()=>refresh().catch(e=>show(e.message,true)));
 async function beginRcloneImportAll(){
