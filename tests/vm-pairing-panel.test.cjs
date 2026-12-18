@@ -10,7 +10,7 @@ const state = (status, id='8414f4f3-a96c-4979-aa01-913b1ccbbd5d') =>
 function harness(initial,storage=new Map(),request){
  const nodes = new Map(), calls=[], responses=[];
  const document={getElementById(id){
-  if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:id==='nyx-vm-non-root'?'limited':'',checked:false,handlers:{},
+  if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:'',checked:id==='nyx-vm-non-root-limited',handlers:{},
     addEventListener(name,fn){this.handlers[name]=fn;}});
   return nodes.get(id);
  }};
@@ -47,6 +47,11 @@ test('preview is opt-in, rendered only on the designated Dev app, on both launch
  assert.match(enabled.panel,/data-open="nyx-vm-pairing"/);
  assert.match(enabled.home,/data-open="nyx-vm-pairing"/);
  assert.match(enabled.panel,/does not open a terminal/);
+ assert.match(enabled.panel,/<fieldset id="nyx-vm-non-root"[^>]*>\s*<legend>Non-root access<\/legend>/);
+ for(const mode of ['limited','full','none']){
+  assert.match(enabled.panel,new RegExp('id="nyx-vm-non-root-'+mode+'" name="nyx-vm-non-root" type="radio"'));
+ }
+ assert.doesNotMatch(enabled.panel,/<select id="nyx-vm-non-root"/);
  assert.doesNotMatch(enabled.panel,/postgresql:\/\/test\.invalid/);
  assert.match(enabled.uri,/v18\.html$/);
  for(const disabled of [{...stage,NYX_VM_PAIRING_PREVIEW:'false'},
@@ -402,7 +407,7 @@ test('access controls choose only valid combinations and disclose a blocked full
   await h.open();
   h.node('label').value='VM';
   h.node('digest').value='sha256:'+'1'.repeat(64);
-  h.node('non-root').value=choice;
+  for(const mode of ['limited','full','none'])h.node('non-root-'+mode).checked=(mode===choice);
   h.node('limited-sudo').checked=checked;
   if(expected) h.responses.push({...state('ready'),accessMode:expected,canRunWorkspace:false});
   await h.fire('pairing-form','submit');
