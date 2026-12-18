@@ -87,17 +87,70 @@ test('ChatGPT gets separate authenticated conversation-tab and global-sidebar la
 test('green add menu is accessible and provider lists stay visible when closed',()=>{
  const panel=src('src/connectors/connections-panel.ts');
  for(const id of ['nyx-add','nyx-add-menu','nyx-google-group','nyx-mega-group',
-    'nyx-rclone-group','nyx-other-group','nyx-google-count','nyx-mega-count',
-    'nyx-rclone-count','nyx-other-count','new-github-container']){
+    'nyx-rclone-group','nyx-github-group','nyx-google-count','nyx-mega-count',
+    'nyx-rclone-count','nyx-github-count','new-github-container']){
    assert.ok(panel.includes('id="'+id+'"'),id);
  }
  assert.match(panel,/id="nyx-add"[^>]*aria-expanded="false"/);
  assert.match(panel,/id="nyx-add"[^>]*aria-controls="nyx-add-menu"/);
  assert.match(panel,/addMenu\.hidden=!addMenu\.hidden/);
  assert.ok(panel.indexOf('id="nyx-add-menu"')<panel.indexOf('id="nyx-google-group"'));
- assert.ok(panel.indexOf('id="nyx-google-group"')<panel.indexOf('id="nyx-other-group"'));
- assert.match(panel,/document\.getElementById\('nyx-other-count'\)\.textContent/);
+ assert.ok(panel.indexOf('id="nyx-google-group"')<panel.indexOf('id="nyx-github-group"'));
+ assert.match(panel,/document\.getElementById\('nyx-github-count'\)\.textContent/);
 });
+
+test('both Connections launchers give GitHub its own provider section and Add button',()=>{
+ const {CONNECTIONS_PANEL_HTML,CONNECTIONS_HOME_HTML}=require('../dist/connectors/connections-panel');
+ for(const html of [CONNECTIONS_PANEL_HTML,CONNECTIONS_HOME_HTML]){
+  assert.match(html,/<details[^>]+id="nyx-github-group"><summary>🐙 GitHub <span[^>]+id="nyx-github-count"/);
+  assert.match(html,/data-open="nyx-github-group" data-github="true">🐙 GitHub/);
+  const github=html.slice(html.indexOf('id="nyx-github-group"'),html.indexOf('</details>',html.indexOf('id="nyx-github-group"')));
+  assert.match(github,/id="new-github-container" hidden/);
+  assert.match(github,/id="nyx-add-github"[^>]*>Add GitHub/);
+  assert.match(github,/id="refresh"[^>]*>Refresh GitHub/);
+  assert.doesNotMatch(html,/Other services · GitHub|id="nyx-other-group"/);
+ }
+});
+
+test('both GitHub add controls reveal and focus only the dedicated local form',()=>{
+ const vm=require('node:vm');
+ const {CONNECTIONS_PANEL_HTML:html}=require('../dist/connectors/connections-panel');
+ const section=html.slice(html.indexOf("const quickAdd=document.getElementById"),html.indexOf("document.getElementById('nyx-add-google-login').addEventListener"));
+ const nodes=new Map();
+ function element(props={}){
+  return {open:false,hidden:true,focused:false,attrs:{},events:{},...props,
+   setAttribute(key,value){this.attrs[key]=value;},
+   addEventListener(event,fn){this.events[event]=fn;},
+   focus(){this.focused=true;}};
+ }
+ function get(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);}
+ const githubShortcut=element({dataset:{open:'nyx-github-group',github:'true'}});
+ const megaShortcut=element({dataset:{open:'nyx-mega-group'}});
+ const vmShortcut=element({dataset:{open:'nyx-vm-pairing'}});
+ const vmSummary=element();
+ get('nyx-vm-pairing').querySelector=name=>name==='summary'?vmSummary:null;
+ vm.runInNewContext(section,{document:{getElementById:get,querySelectorAll:()=>[githubShortcut,megaShortcut,vmShortcut]},
+  tenantToolsAvailable:false,show:()=>{}});
+ for(const open of [()=>get('nyx-add-github').events.click(),()=>githubShortcut.events.click()]){
+  get('nyx-github-group').open=false;
+  get('new-github-container').hidden=true;
+  get('new-name').focused=false;
+  open();
+  assert.equal(get('nyx-github-group').open,true);
+  assert.equal(get('new-github-container').hidden,false);
+  assert.equal(get('new-name').focused,true);
+  assert.equal(get('nyx-mega-group').open,false);
+ }
+ get('new-github-container').hidden=true;
+ megaShortcut.events.click();
+ assert.equal(get('nyx-mega-group').open,true);
+ assert.equal(get('new-github-container').hidden,true);
+ vmShortcut.events.click();
+ assert.equal(get('nyx-vm-pairing').open,true);
+ assert.equal(vmSummary.focused,true);
+ assert.equal(get('new-github-container').hidden,true);
+});
+
 test('existing MEGA and Drive remotes use read-only private inventory, never credential forms',()=>{
  const panel=src('src/connectors/connections-panel.ts');
  const mcp=src('src/mcp/mcp.service.ts');

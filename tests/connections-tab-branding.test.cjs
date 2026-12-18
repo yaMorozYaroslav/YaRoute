@@ -84,9 +84,8 @@ test('signed-in account, storage switcher, CSS plus and truthful MEGA write-gati
  assert.match(html,/id="nyx-switch-login"/);
  assert.match(html,/call\('nyx_session_info',\{\}\)/);
  assert.match(html,/identity\.email \|\| identity\.displayName/);
- assert.match(html,/Disconnect\/reconnect to refresh tools/);
- assert.match(html,/This selector chooses one storage remote within the signed-in Google login/);
- assert.match(html,/Every operation requires the selected panel's own authenticated owner and grants/);
+ assert.match(html,/Reopen this panel under the intended connection/);
+ assert.match(html,/This storage selector does not change the signed-in Google account/);
  assert.match(html,/class="nyx-plus-mark"/);
  assert.match(html,/nyx-plus-mark::before/);
  assert.match(html,/border-radius:999px!important/);
@@ -127,31 +126,35 @@ test('disposable RW smoke test requires selected root and provider authorization
  assert.doesNotMatch(html,/call\('nyx_storage_empty_trash'/);
 });
 
-test('working account switch and combined read-only viewer are separate and owner scoped',()=>{
+test('combined account viewer is display-only and does not switch OAuth connections',()=>{
  const html=view('public','NestNyx','https://dev-nest-nyx-0df80c227630.herokuapp.com').connectionsHtml;
  assert.match(html,/Current Google login for this panel/);
  assert.match(html,/id="nyx-session-account-state" role="status"/);
  assert.match(html,/Google account reference:/);
  assert.match(html,/This login owns the connections below/);
+ assert.doesNotMatch(html,/id="nyx-switch-account-select"/);
  assert.match(html,/id="nyx-switch-account" type="button" disabled>Switch account/);
- assert.match(html,/id="nyx-view-accounts" type="button"[^>]*>View linked accounts \(read only\)/);
  assert.match(html,/switchAccountButton\.addEventListener\('click',requestAccountSwitch\)/);
- assert.match(html,/verifiedSessionIdentity=\{email:identity\.email/);
  assert.match(html,/different already-connected OAuth login/);
  assert.match(html,/verify its session identity/);
- assert.match(html,/This panel remains bound to its original login/);
+ assert.match(html,/id="nyx-view-google-accounts" type="button">View linked Google accounts/);
+ assert.match(html,/getElementById\('nyx-view-google-accounts'\)\?\.addEventListener\('click',openLinkedGoogleAccounts\)/);
  assert.match(html,/id="nyx-switch-login" type="button" aria-expanded="false" aria-controls="nyx-switch-help"/);
  assert.match(html,/id="nyx-switch-help" hidden/);
  assert.match(html,/Both Google logins remain independently connected/);
- assert.match(html,/read-only combined account viewer using independently authenticated signed snapshots/);
- assert.match(html,/No account switch, permission changes or writes/);
+ assert.match(html,/signed three-minute snapshot from each linked account/);
+ assert.match(html,/one combined read-only viewer/);
  assert.match(html,/id="nyx-import-banner"/);
  assert.match(html,/id="nyx-import-launch"/);
  assert.match(html,/Choose rclone\.conf/);
  assert.match(html,/function beginRcloneImportAll\(/);
  assert.match(html,/nyx_storage_connection_finish_import/);
  assert.match(html,/Storage connection within this Google login/);
- assert.match(html,/sendFollowUpMessage/);
- assert.doesNotMatch(html,/id="nyx-switch-account-select"|id="nyx-switch-account-label"|id="nyx-open-google-account"/);
- assert.doesNotMatch(html,/document\.cookie|localStorage|sessionStorage/);
+ assert.match(html,/nyx_account_view_snapshot/);
+ assert.match(html,/nyx_accounts_view/);
+ assert.match(html,/request\('ui\/message',\{role:'user'/);
+ assert.match(html,/This panel stays signed in as the account shown above/);
+ assert.doesNotMatch(html,/sendFollowUpMessage/);
+ assert.doesNotMatch(html,/id="nyx-switch-account-label"|id="nyx-open-google-account"/);
+ assert.doesNotMatch(html,/document\\.cookie|localStorage|sessionStorage/);
 });

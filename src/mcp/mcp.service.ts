@@ -460,7 +460,12 @@ export class McpService {
     for (const version of [10,11,12,13,14,15]) {
       registerConnectionsCompatibility(version);
     }
-    if (CONNECTIONS_PANEL_URI.endsWith('/v17.html')) registerConnectionsCompatibility(16);
+    // Only the entitled OAuth principal gets the preview's current and
+    // historical resource aliases. Every alias receives the owner's scoped HTML.
+    if (CONNECTIONS_PANEL_URI.endsWith('/v18.html')) {
+      registerConnectionsCompatibility(16);
+      registerConnectionsCompatibility(17);
+    }
 
     // MCP Apps connection manager. It is an authenticated UI resource, NOT an
     // alternate backend API or a way to bypass per-user MCP authorization.
@@ -530,6 +535,11 @@ export class McpService {
       return {
         schema:'nyx.connections.panel.v1',
         ownerId,
+        vmPairingPreview:{
+          available:stagingOwner,
+          hostnameDiagnosticEnabled:stagingOwner && vmPairings?.diagnosticsEnabled() === true,
+          panelRevision:CONNECTIONS_PANEL_URI.endsWith('/v18.html') ? 18 : 16,
+        },
         connections:await this.connections.list(ownerId),
         providers:[{id:'github',availability:'oauth_ready_if_configured'},
           ...(process.env.NYX_DEPLOYMENT_MODE === 'public' &&
