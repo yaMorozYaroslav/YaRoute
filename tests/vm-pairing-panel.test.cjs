@@ -7,7 +7,7 @@ const {VM_PAIRING_PANEL_SCRIPT} = require('../dist/connectors/vm-pairing-panel.j
 
 const state = (status, id='8414f4f3-a96c-4979-aa01-913b1ccbbd5d') =>
   ({id,label:'<test-vm>',status,canRunJobs:false});
-function harness(initial,storage=new Map()){
+function harness(initial,storage=new Map(),request){
  const nodes = new Map(), calls=[], responses=[];
  const document={getElementById(id){
   if(!nodes.has(id))nodes.set(id,{open:false,hidden:true,textContent:'',value:'',handlers:{},
@@ -17,7 +17,7 @@ function harness(initial,storage=new Map()){
  let generated=0;
  const window={sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
   crypto:{randomUUID:()=>['27569e5d-4c54-47bf-bdf6-7ed954dd61dd','96ceb5dd-834d-48d3-914a-42fa91766090'][generated++]}};
- const ctx={document,window,call:async (name,args)=>{
+ const ctx={document,window,request,call:async (name,args)=>{
   calls.push({name,args:JSON.parse(JSON.stringify(args))});
   const result=responses.shift();
   if(result instanceof Error)throw result;
@@ -302,4 +302,22 @@ test('after a terminal receipt a refresh can discover a new request without appr
  assert.equal(h.node('maintenance-request-id').textContent,replacement);
  assert.equal(h.node('maintenance-decide').hidden,false);
  assert.equal(h.calls.some(c=>c.name.endsWith('_approve')),false);
+});
+
+test('owner SSH opens a fixed Google Cloud page only on explicit click, never passes VM or credentials',async()=>{
+ const links=[];
+ const h=harness(state('ready'),new Map(),async(name,args)=>links.push([name,Object.entries(args)]));
+ await h.open();
+ const before=h.calls.length;
+ assert.deepEqual(links,[]);
+ await h.fire('admin-ssh-open');
+ assert.deepEqual(links,[['ui/open-link',[['url','https://console.cloud.google.com/compute/instances']]]]);
+ assert.equal(h.calls.length,before);
+ assert.equal(h.node('admin-ssh-help').hidden,true);
+});
+test('owner SSH offers manual navigation when the app host cannot open the link',async()=>{
+ const h=harness(state('not_paired'),new Map(),async()=>{throw new Error('Unsupported');});
+ await h.fire('admin-ssh-open');
+ assert.equal(h.node('admin-ssh-help').hidden,false);
+ assert.deepEqual(h.calls,[]);
 });
