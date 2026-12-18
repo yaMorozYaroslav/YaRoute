@@ -42,7 +42,7 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
   let jobs = new VmDiagnosticJobs(postgres,access);
   let on = false;
   const service = {enabled:()=>access.enabled,enabledFor:owner=>access.permits(owner),
-    diagnosticsEnabled:()=>on,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
+    diagnosticsEnabled:()=>on,maintenanceEnabled:()=>false,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
   const mcp = new McpService(...Reflect.getMetadata('design:paramtypes',McpService)
     .map(type=>type===VmPairingsService ? service : undefined));
   let app;

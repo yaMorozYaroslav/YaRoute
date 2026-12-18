@@ -2,12 +2,14 @@ import { Body, Controller, Header, Headers, HttpCode, NotFoundException, Param, 
 import { z } from 'zod';
 import { Public } from '../common/public.decorator';
 import { VmPairingsService } from './vm-pairings.service';
+import { ACTIVE_STATES, SUB_STATES } from './vm-maintenance-approvals';
 
 const enrollment = z.object({workerCredentialDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-const heartbeat = z.object({offlineSelfTestPassed:z.boolean()}).strict();
+const heartbeat = z.object({offlineSelfTestPassed:z.boolean(),maintenanceReady:z.boolean().optional()}).strict();
 const claim = z.object({}).strict();
 const receipt = z.object({id:z.uuid(),stdout:z.string().max(8192),stderr:z.string().max(8192),
   exitCode:z.number().int().min(0).max(255)}).strict();
+const maintenanceReceipt = z.object({id:z.uuid(),activeState:z.enum(ACTIVE_STATES),subState:z.enum(SUB_STATES)}).strict();
 
 @Controller('vm-pairing-worker')
 @Public()
@@ -41,7 +43,13 @@ export class VmPairingsController {
     if (!input.success || !await this.service.vmPairings().heartbeat(id,credential,input.data.offlineSelfTestPassed)) {
       throw new UnauthorizedException();
     }
-    return { accepted:true,canRunJobs:input.data.offlineSelfTestPassed && this.service.diagnosticsEnabled() };
+    const ready=input.data.offlineSelfTestPassed;
+    const base={accepted:true,canRunJobs:ready && this.service.diagnosticsEnabled()};
+    if (!this.service.maintenanceEnabled()) return base;
+    const canInspectWorkerService=await this.service.vmMaintenance().workerCapability(id,credential,
+      ready && input.data.maintenanceReady===true);
+    return {...base,...(ready ? {maintenancePreview:true} : {}),
+      ...(canInspectWorkerService ? {canInspectWorkerService:true} : {})};
   }
 
   @Post(':id/claim')
@@ -67,5 +75,30 @@ export class VmPairingsController {
       throw new UnauthorizedException();
     }
     return { accepted:true };
+  }
+
+  @Post(':id/maintenance/claim')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async claimMaintenance(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
+    if (!this.service.maintenanceEnabled()) throw new NotFoundException();
+    const credential=this.credential(authorization);
+    if (!claim.safeParse(body).success) throw new UnauthorizedException();
+    const result=await this.service.vmMaintenance().claim(id,credential);
+    if (!result) throw new UnauthorizedException();
+    return result;
+  }
+
+  @Post(':id/maintenance/complete')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async completeMaintenance(@Param('id') id:string,@Headers('authorization') authorization:string|undefined,@Body() body:unknown) {
+    if (!this.service.maintenanceEnabled()) throw new NotFoundException();
+    const credential=this.credential(authorization);
+    const input=maintenanceReceipt.safeParse(body);
+    if (!input.success || !await this.service.vmMaintenance().complete(id,credential,input.data.id,input.data)) {
+      throw new UnauthorizedException();
+    }
+    return {accepted:true};
   }
 }

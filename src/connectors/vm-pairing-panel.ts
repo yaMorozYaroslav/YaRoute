@@ -39,6 +39,26 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
         <p>Errors</p><pre id="nyx-vm-diagnostic-stderr" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       </div>
     </div>
+    <section id="nyx-vm-maintenance" hidden aria-labelledby="nyx-vm-maintenance-heading">
+      <h3 id="nyx-vm-maintenance-heading">Worker service inspection</h3>
+      <p>Prepare a read-only check of the paired worker’s systemd state. It does not restart the worker, run a shell, or expose logs.</p>
+      <p id="nyx-vm-maintenance-status" role="status" aria-live="polite"></p>
+      <div id="nyx-vm-maintenance-review" hidden>
+        <p>Operation: <code>inspect_worker_service</code></p>
+        <p>Selected VM: <strong id="nyx-vm-maintenance-label"></strong> (<code id="nyx-vm-maintenance-pairing-id"></code>)</p>
+        <p>Request: <code id="nyx-vm-maintenance-request-id"></code></p>
+        <p>Approval deadline: <time id="nyx-vm-maintenance-expires"></time></p>
+      </div>
+      <div class="row">
+        <button id="nyx-vm-maintenance-prepare" type="button">Prepare inspection</button>
+        <button id="nyx-vm-maintenance-refresh" type="button">Refresh inspection status</button>
+        <span id="nyx-vm-maintenance-decide" hidden>
+          <button id="nyx-vm-maintenance-approve" type="button" aria-describedby="nyx-vm-maintenance-review">Approve this inspection</button>
+          <button id="nyx-vm-maintenance-deny" type="button" aria-describedby="nyx-vm-maintenance-review">Deny this inspection</button>
+        </span>
+      </div>
+      <p id="nyx-vm-maintenance-receipt" hidden></p>
+    </section>
     <div id="nyx-vm-confirmation" hidden>
       <p id="nyx-vm-confirm-text"></p>
       <div class="row">
@@ -74,6 +94,107 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  const activeStates=['pending','enrolled','ready','offline'];
  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  let opened=false, busy=false, current=null, pendingRevoke=null, check=null;
+ let inspection=null, inspectionFault=false, inspectionTimer;
+ const mField=name=>vmField('maintenance-'+name);
+ const maintenance=vmField('maintenance');
+ const inspectStatuses=Object.freeze({
+  awaiting_approval:'Waiting for your decision. Nothing has run.',
+  pending:'Approved. Waiting for the paired worker.',
+  running:'The paired worker is checking its service state.',
+  denied:'Denied. The inspection will not run.',
+  expired:'The approval expired. It cannot be used.',
+  indeterminate:'The outcome is not confirmed. Nothing will automatically repeat.',
+  complete:'Inspection complete.',
+ });
+ const outstandingInspection=['awaiting_approval','pending','running'];
+ const serviceState=/^[a-z][a-z0-9_-]{0,31}$/;
+ function inspectionAvailable(){
+  return current?.status==='ready'&&current.canInspectWorkerService===true&&uuid.test(current.id||'');
+ }
+ function exactInspection(){
+  return inspectionAvailable()&&inspection?.pairingId===current.id?inspection:null;
+ }
+ function inspectionCanDecide(entry){
+  return entry?.status==='awaiting_approval'&&Date.parse(entry.expiresAt)>Date.now();
+ }
+ function renderInspection(){
+  if(inspectionTimer&&typeof window.clearTimeout==='function')window.clearTimeout(inspectionTimer);
+  const available=inspectionAvailable(),entry=exactInspection(),canDecide=!inspectionFault&&inspectionCanDecide(entry);
+  maintenance.hidden=!available;
+  mField('review').hidden=!entry||inspectionFault;
+  mField('decide').hidden=!canDecide;
+  mField('prepare').disabled=busy||!available||inspectionFault||Boolean(entry&&outstandingInspection.includes(entry.status)&&
+   (entry.status!=='awaiting_approval'||canDecide));
+  mField('refresh').disabled=busy||!available;
+  mField('approve').disabled=busy||!canDecide;
+  mField('deny').disabled=busy||!canDecide;
+  mField('label').textContent=entry?current.label:'';
+  mField('pairing-id').textContent=entry?.pairingId||'';
+  mField('request-id').textContent=entry?.id||'';
+  mField('expires').textContent=entry?new Date(entry.expiresAt).toLocaleString():'';
+  mField('expires').dateTime=entry?.expiresAt||'';
+  const display=entry?.status==='awaiting_approval'&&!inspectionCanDecide(entry)?'expired':entry?.status;
+  mField('status').textContent=inspectionFault?'Could not confirm inspection status. Refresh before trying again.':
+   (display?inspectStatuses[display]:'No inspection requested for this VM.');
+  const receipt=entry?.status==='complete'&&!inspectionFault?entry.receipt:null;
+  mField('receipt').hidden=!receipt;
+  mField('receipt').textContent=receipt?'Worker service: '+receipt.activeState+' / '+receipt.subState:'';
+  if(canDecide&&typeof window.setTimeout==='function')
+   inspectionTimer=window.setTimeout(renderInspection,Math.min(Date.parse(entry.expiresAt)-Date.now()+1,2147483647));
+ }
+ function acceptInspection(result,pairingId,requestId){
+  if(!inspectionAvailable()||current.id!==pairingId)throw new Error('Pairing changed');
+  if(result?.status==='unavailable'){
+   inspection=null;
+   inspectionFault=false;
+   return;
+  }
+  if(result?.pairingId!==pairingId||!uuid.test(result.id||'')||(requestId&&result.id!==requestId)||
+     result.operation!=='inspect_worker_service'||!Object.hasOwn(inspectStatuses,result.status)||
+     typeof result.expiresAt!=='string'||!Number.isFinite(Date.parse(result.expiresAt)))
+   throw new Error('Invalid inspection response');
+  let receipt=null;
+  if(result.status==='complete'){
+   const {activeState,subState}=result.receipt||{};
+   if(typeof activeState!=='string'||typeof subState!=='string'||!serviceState.test(activeState)||!serviceState.test(subState))
+    throw new Error('Invalid worker service receipt');
+   receipt={activeState,subState};
+  }
+  inspection={id:result.id,pairingId,expiresAt:result.expiresAt,status:result.status,receipt};
+  inspectionFault=false;
+ }
+ function failInspection(){inspection=null;inspectionFault=true;renderInspection();}
+ async function currentInspection(){
+  if(!inspectionAvailable())return;
+  const pairingId=current.id;
+  try{acceptInspection(await call('nyx_vm_maintenance_current',{expectedPairingId:pairingId}),pairingId);}
+  catch(_){failInspection();}
+  renderInspection();
+ }
+ mField('prepare').addEventListener('click',()=>{
+  if(busy||!inspectionAvailable()||mField('prepare').disabled)return;
+  const pairingId=current.id;
+  return operate(async()=>acceptInspection(await call('nyx_vm_maintenance_prepare',{expectedPairingId:pairingId}),pairingId),failInspection);
+ });
+ mField('refresh').addEventListener('click',()=>{
+  if(busy||!inspectionAvailable())return;
+  const entry=exactInspection();
+  if(!entry||!outstandingInspection.includes(entry.status))return operate(currentInspection,failInspection);
+  return operate(async()=>{
+   const result=await call('nyx_vm_maintenance_status',{id:entry.id});
+   acceptInspection(result,entry.pairingId,entry.id);
+   if(result.status==='unavailable')await currentInspection();
+  },failInspection);
+ });
+ for(const decision of ['approve','deny']){
+  mField(decision).addEventListener('click',()=>{
+   const entry=exactInspection();
+   if(busy||inspectionFault||!inspectionCanDecide(entry)){renderInspection();return;}
+   const {id,pairingId:expectedPairingId}=entry;
+   return operate(async()=>acceptInspection(await call('nyx_vm_maintenance_'+decision,{id,expectedPairingId}),expectedPairingId,id),failInspection);
+  });
+ }
+
  const phases={
   unknown:'No receipt is confirmed. Check the result or retry the same request.',
   pending:'The hostname check is queued.',
@@ -181,8 +302,10 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    idText.textContent='';
    status.textContent='VM pairing status is unavailable. Try Refresh VM status.';
    renderDiagnostic();
+   renderInspection();
    return;
   }
+  if(inspection?.pairingId!==next.id){inspection=null;inspectionFault=false;}
   current=next;
   status.textContent=(typeof next.label==='string'?next.label+': ':'')+messages[next.status];
   form.hidden=!['not_paired','expired','revoked'].includes(next.status);
@@ -192,12 +315,14 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   if(check?.pairingId!==next.id)check=null;
   loadCheck();
   renderDiagnostic();
+  renderInspection();
  }
  async function operate(action,onError){
   if(busy)return;
   busy=true;
   controls.forEach(control=>{control.disabled=true;});
   renderDiagnostic();
+  renderInspection();
   let failed=false;
   try{await action();}
   catch(_){failed=true;}
@@ -205,10 +330,14 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    busy=false;
    controls.forEach(control=>{control.disabled=false;});
    renderDiagnostic();
+   renderInspection();
   }
   if(failed){if(onError)onError();else render(null);}
  }
- async function refreshPairing(){render(await call('nyx_vm_pairing_status',{}));}
+ async function refreshPairing(){
+  render(await call('nyx_vm_pairing_status',{}));
+  await currentInspection();
+ }
  panel.addEventListener('toggle',()=>{
   if(!panel.open||opened)return;
   opened=true;

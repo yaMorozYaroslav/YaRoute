@@ -1,0 +1,194 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isVmPairingId } from './vm-pairings';
+import { VmStagingAccess } from './vm-staging-access';
+
+const PAIRS='nyx_vm_pairings_v1';
+const CAPS='nyx_vm_maintenance_capabilities_v1';
+const REQ='nyx_vm_maintenance_requests_v1';
+export const VM_MAINTENANCE_OPERATION='inspect_worker_service' as const;
+export const ACTIVE_STATES = [
+  'active','reloading','inactive','failed','activating','deactivating','maintenance','refreshing','unknown',
+] as const;
+export const SUB_STATES = [
+  'start-pre','start','start-post','running','exited','reload','stop','stop-watchdog',
+  'stop-sigterm','stop-sigkill','stop-post','final-watchdog','final-sigterm','final-sigkill',
+  'failed','dead','dead-before-auto-restart','failed-before-auto-restart','auto-restart',
+  'auto-restart-queued','cleaning','condition','unknown',
+] as const;
+type Receipt={activeState:typeof ACTIVE_STATES[number];subState:typeof SUB_STATES[number]};
+type Row = {id:string;pairing_id:string;status:string;expires_at:Date;active_state:Receipt['activeState']|null;
+  sub_state:Receipt['subState']|null};
+interface MaintenanceDb {
+  query(sql:string,values?:unknown[]):Promise<{rows:Row[]}>;
+}
+
+const currentStatus = `CASE
+  WHEN r.status IN ('awaiting_approval','pending') AND r.expires_at<=now() THEN 'expired'
+  WHEN r.status='running' AND (r.expires_at<=now() OR r.claim_until<=now()) THEN 'indeterminate'
+  ELSE r.status END`;
+
+// Table and type accept no command, unit, path, arguments or free text.
+export class VmMaintenanceApprovals {
+  constructor(private readonly db:MaintenanceDb,private readonly access:VmStagingAccess) {}
+
+  async initialize() {
+    await this.db.query(`CREATE TABLE IF NOT EXISTS ${CAPS} (
+      pairing_id uuid PRIMARY KEY, owner_id text NOT NULL, seen_at timestamptz NOT NULL
+    )`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS ${REQ} (
+      id uuid PRIMARY KEY, owner_id text NOT NULL, pairing_id uuid NOT NULL,
+      status text NOT NULL CHECK (status IN ('awaiting_approval','pending','running','complete','expired','denied','indeterminate')),
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes',
+      retain_until timestamptz NOT NULL DEFAULT now()+interval '1 day',
+      claim_until timestamptz, active_state text, sub_state text
+    )`);
+    await this.db.query(`CREATE UNIQUE INDEX IF NOT EXISTS nyx_vm_maintenance_requests_v1_active ON ${REQ}
+      (owner_id,pairing_id) WHERE status IN ('awaiting_approval','pending','running')`);
+    await this.db.query(`CREATE INDEX IF NOT EXISTS nyx_vm_maintenance_requests_v1_expire ON ${REQ}(retain_until)`);
+    await this.prune();
+  }
+
+  private async prune(owner?:string) {
+    await this.db.query(`DELETE FROM ${REQ} WHERE retain_until<=now()
+      AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
+    await this.db.query(`DELETE FROM ${CAPS} WHERE seen_at<now()-interval '1 day'
+      AND ($1::text IS NULL OR owner_id=$1)`,[owner??null]);
+  }
+
+  private digest(secret:string) {
+    return /^[a-f0-9]{64}$/.test(secret) ? createHash('sha256').update(secret,'ascii').digest('hex') : undefined;
+  }
+  private view(row?:Row) {
+    if (!row) return null;
+    return {id:row.id,pairingId:row.pairing_id,operation:VM_MAINTENANCE_OPERATION,status:row.status,
+      expiresAt:row.expires_at,
+      ...(row.status==='complete' ? {receipt:{activeState:row.active_state,subState:row.sub_state}} : {})};
+  }
+
+  async workerCapability(pairing:string,secret:string,ready:boolean) {
+    const digest=this.digest(secret);
+    if (!isVmPairingId(pairing) || !digest || !this.access.enabled) return false;
+    const ownerKeys=this.access.sqlOwnerKeys();
+    if (!ready) {
+      await this.db.query(`DELETE FROM ${CAPS} c USING ${PAIRS} p WHERE c.pairing_id=p.id
+        AND c.owner_id=p.owner_id AND p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[])`,
+        [pairing,digest,ownerKeys]);
+      return false;
+    }
+    const result=await this.db.query(`WITH paired AS MATERIALIZED (
+      SELECT p.id,p.owner_id FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[])
+        AND p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes' FOR UPDATE
+      ) INSERT INTO ${CAPS}(pairing_id,owner_id,seen_at)
+      SELECT id,owner_id,now() FROM paired
+      ON CONFLICT (pairing_id) DO UPDATE SET seen_at=excluded.seen_at WHERE ${CAPS}.owner_id=excluded.owner_id
+      RETURNING pairing_id`,[pairing,digest,ownerKeys]);
+    return result.rows.length===1;
+  }
+
+  async canInspect(owner:string,pairing:string) {
+    this.access.require(owner);
+    if (!isVmPairingId(pairing)) return false;
+    const result=await this.db.query(`SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c
+      ON c.owner_id=p.owner_id AND c.pairing_id=p.id WHERE p.owner_id=$1 AND p.id=$2
+      AND p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes'
+      AND c.seen_at>=now()-interval '2 minutes'`,[owner,pairing]);
+    return result.rows.length===1;
+  }
+
+  private async expire(owner:string,pairing:string) {
+    await this.db.query(`UPDATE ${REQ} SET status=CASE WHEN status='running' THEN 'indeterminate'
+      ELSE 'expired' END WHERE owner_id=$1 AND pairing_id=$2 AND
+      ((status IN ('awaiting_approval','pending') AND expires_at<=now()) OR
+      (status='running' AND (expires_at<=now() OR claim_until<=now())))`,[owner,pairing]);
+  }
+
+  async prepare(owner:string,pairing:string) {
+    this.access.require(owner);
+    if (!isVmPairingId(pairing)) return null;
+    await this.prune(owner);
+    await this.expire(owner,pairing);
+    const id=randomUUID();
+    await this.db.query(`WITH eligible AS MATERIALIZED (
+      SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
+        WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready'
+          AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
+        FOR UPDATE OF p
+      ) INSERT INTO ${REQ}(id,owner_id,pairing_id,status)
+      SELECT $3,$1,id,'awaiting_approval' FROM eligible WHERE
+        (SELECT count(*) FROM ${REQ} r WHERE r.owner_id=$1 AND r.retain_until>now())<32
+      ON CONFLICT DO NOTHING`,[owner,pairing,id]);
+    const current=await this.current(owner,pairing);
+    return current && ['awaiting_approval','pending','running'].includes(current.status) ? current : null;
+  }
+
+  async decide(owner:string,pairing:string,id:string,approved:boolean) {
+    this.access.require(owner);
+    if (!isVmPairingId(pairing) || !isVmPairingId(id)) return null;
+    const result=await this.db.query(`WITH eligible AS MATERIALIZED (
+      SELECT p.id FROM ${PAIRS} p WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled')
+        AND (NOT $4::boolean OR (p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes'
+          AND EXISTS(SELECT 1 FROM ${CAPS} c WHERE c.owner_id=p.owner_id AND c.pairing_id=p.id
+            AND c.seen_at>=now()-interval '2 minutes'))) FOR UPDATE
+      ) UPDATE ${REQ} r SET status=CASE WHEN $4::boolean THEN 'pending' ELSE 'denied' END
+      FROM eligible p WHERE r.owner_id=$1 AND r.pairing_id=p.id AND r.id=$3
+        AND r.status='awaiting_approval' AND r.expires_at>now()
+      RETURNING r.*`,[owner,pairing,id,approved]);
+    return this.view(result.rows[0]) ?? this.read(owner,id,pairing);
+  }
+
+  async current(owner:string,pairing:string) {
+    this.access.require(owner);
+    if (!isVmPairingId(pairing)) return null;
+    const result=await this.db.query(`SELECT r.id,r.pairing_id,r.active_state,r.sub_state,r.expires_at,
+      ${currentStatus} AS status
+      FROM ${REQ} r JOIN ${PAIRS} p ON p.owner_id=r.owner_id AND p.id=r.pairing_id
+      WHERE r.owner_id=$1 AND r.pairing_id=$2 AND p.phase IN ('ready','enrolled') AND r.retain_until>now()
+      ORDER BY r.created_at DESC,r.id DESC LIMIT 1`,[owner,pairing]);
+    return this.view(result.rows[0]);
+  }
+
+  async read(owner:string,id:string,pairing?:string) {
+    this.access.require(owner);
+    if (!isVmPairingId(id) || (pairing!==undefined && !isVmPairingId(pairing))) return null;
+    const result=await this.db.query(`SELECT r.id,r.pairing_id,r.active_state,r.sub_state,r.expires_at,
+      ${currentStatus} AS status
+      FROM ${REQ} r JOIN ${PAIRS} p ON p.owner_id=r.owner_id AND p.id=r.pairing_id
+      WHERE r.owner_id=$1 AND r.id=$2 AND ($3::uuid IS NULL OR r.pairing_id=$3)
+        AND p.phase IN ('ready','enrolled') AND r.retain_until>now()`,[owner,id,pairing??null]);
+    return this.view(result.rows[0]);
+  }
+
+  async claim(pairing:string,secret:string) {
+    const digest=this.digest(secret);
+    if (!isVmPairingId(pairing) || !digest || !this.access.enabled) return null;
+    const result=await this.db.query(`WITH eligible AS MATERIALIZED (
+      SELECT p.id,p.owner_id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
+        WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[]) AND p.phase='ready'
+          AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
+        FOR UPDATE OF p
+      ), claimed AS (
+        UPDATE ${REQ} r SET status='running',claim_until=now()+interval '90 seconds' FROM eligible p
+        WHERE r.owner_id=p.owner_id AND r.pairing_id=p.id AND r.status='pending' AND r.expires_at>now()
+        RETURNING r.id
+      ) SELECT claimed.id FROM eligible LEFT JOIN claimed ON true`,[pairing,digest,this.access.sqlOwnerKeys()]);
+    if (!result.rows[0]) return null;
+    const id=result.rows[0].id;
+    return {job:id ? {id,operation:VM_MAINTENANCE_OPERATION} : null};
+  }
+
+  async complete(pairing:string,secret:string,id:string,receipt:Receipt) {
+    const digest=this.digest(secret);
+    if (!isVmPairingId(pairing) || !isVmPairingId(id) || !digest || !this.access.enabled ||
+        !ACTIVE_STATES.includes(receipt.activeState) || !SUB_STATES.includes(receipt.subState)) return false;
+    const result=await this.db.query(`WITH paired AS MATERIALIZED (
+      SELECT p.id,p.owner_id FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2
+        AND p.owner_id=ANY($6::text[]) AND p.phase IN ('ready','enrolled') FOR UPDATE
+      ) UPDATE ${REQ} r SET status='complete',active_state=$4,sub_state=$5 FROM paired p
+      WHERE r.id=$3 AND r.owner_id=p.owner_id AND r.pairing_id=p.id AND r.retain_until>now()
+        AND ((r.status='running' AND r.expires_at>now() AND r.claim_until>now()) OR
+          (r.status='complete' AND r.active_state=$4 AND r.sub_state=$5))
+      RETURNING r.id`,[pairing,digest,id,receipt.activeState,receipt.subState,this.access.sqlOwnerKeys()]);
+    return result.rows.length===1;
+  }
+}

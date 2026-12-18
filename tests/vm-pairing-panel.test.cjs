@@ -194,3 +194,110 @@ test('indeterminate and foreign result cannot be rerun or exposed by the control
  await h.fire('diagnostic-run');
  assert.equal(h.calls.filter(c=>c.name==='nyx_vm_hostname_request').length,1);
 });
+
+const inspectionId='88888888-2222-4222-8222-888888888888';
+const inspectionReady=()=>({...state('ready'),canInspectWorkerService:true,canRunJobs:false});
+const inspectionView=(status,extra={})=>({
+ id:inspectionId,pairingId:inspectionReady().id,operation:'inspect_worker_service',status,
+ expiresAt:new Date(Date.now()+60_000).toISOString(),...extra,
+});
+const noInspection=()=>({pairingId:inspectionReady().id,status:'unavailable'});
+
+test('eligible owner views the exact operation, VM, request and expiry before any execution',async()=>{
+ const h=harness(inspectionReady());
+ h.responses.push(noInspection());
+ await h.open();
+ assert.deepEqual(h.calls.map(x=>x.name),['nyx_vm_pairing_status','nyx_vm_maintenance_current']);
+ assert.equal(h.node('maintenance').hidden,false);
+ assert.equal(h.node('maintenance-decide').hidden,true);
+ h.responses.push(inspectionView('awaiting_approval'));
+ await h.fire('maintenance-prepare');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_maintenance_prepare',args:{expectedPairingId:inspectionReady().id}});
+ assert.equal(h.node('maintenance-request-id').textContent,inspectionId);
+ assert.equal(h.node('maintenance-pairing-id').textContent,inspectionReady().id);
+ assert.match(h.node('maintenance-expires').dateTime,/^\d{4}-\d\d-\d\dT/);
+ assert.equal(h.node('maintenance-decide').hidden,false);
+ assert.equal(h.calls.some(x=>x.name.endsWith('_approve')),false);
+ h.responses.push(inspectionView('pending'));
+ await h.fire('maintenance-approve');
+ assert.deepEqual(h.calls[3],{name:'nyx_vm_maintenance_approve',args:{id:inspectionId,expectedPairingId:inspectionReady().id}});
+ assert.match(h.node('maintenance-status').textContent,/Approved/);
+ assert.equal(h.node('maintenance-decide').hidden,true);
+ h.responses.push(inspectionView('complete',{receipt:{activeState:'active',subState:'running'}}));
+ await h.fire('maintenance-refresh');
+ assert.deepEqual(h.calls[4],{name:'nyx_vm_maintenance_status',args:{id:inspectionId}});
+ assert.equal(h.node('maintenance-receipt').textContent,'Worker service: active / running');
+});
+
+test('request discovery is read-only and deny is an explicit server decision bound to the displayed request',async()=>{
+ const h=harness(inspectionReady());
+ h.responses.push(inspectionView('awaiting_approval'));
+ await h.open();
+ assert.deepEqual(h.calls[1],{name:'nyx_vm_maintenance_current',args:{expectedPairingId:inspectionReady().id}});
+ h.responses.push(inspectionView('denied'));
+ await h.fire('maintenance-deny');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_maintenance_deny',args:{id:inspectionId,expectedPairingId:inspectionReady().id}});
+ assert.match(h.node('maintenance-status').textContent,/Denied/);
+ await h.fire('maintenance-approve');
+ assert.equal(h.calls.length,3);
+});
+
+test('expired, ineligible and wrong-pairing requests cannot be approved or denied',async()=>{
+ const expired=harness(inspectionReady());
+ expired.responses.push(inspectionView('awaiting_approval',{expiresAt:new Date(Date.now()-1000).toISOString()}));
+ await expired.open();
+ assert.match(expired.node('maintenance-status').textContent,/expired/);
+ await expired.fire('maintenance-approve');
+ await expired.fire('maintenance-deny');
+ assert.equal(expired.calls.length,2);
+ for(const ineligible of [state('ready'),{...inspectionReady(),status:'offline'},state('revoked')]){
+  const h=harness(ineligible);
+  await h.open();
+  assert.equal(h.node('maintenance').hidden,true);
+  await h.fire('maintenance-prepare');
+  await h.fire('maintenance-approve');
+  assert.equal(h.calls.length,1);
+ }
+ const wrong=harness(inspectionReady());
+ wrong.responses.push(inspectionView('awaiting_approval',{pairingId:'22222222-3333-4333-8333-222222222222'}));
+ await wrong.open();
+ assert.match(wrong.node('maintenance-status').textContent,/Could not confirm/);
+ assert.equal(wrong.node('maintenance-review').hidden,true);
+ assert.equal(wrong.node('maintenance-pairing-id').textContent,'');
+ await wrong.fire('maintenance-approve');
+ assert.equal(wrong.calls.length,2);
+});
+
+test('incorrect request receipt and decision transport error both fail closed',async()=>{
+ const h=harness(inspectionReady());
+ h.responses.push(inspectionView('awaiting_approval'));
+ await h.open();
+ h.responses.push(new Error('raw authentication details'));
+ await h.fire('maintenance-approve');
+ assert.doesNotMatch(h.node('maintenance-status').textContent,/authentication details/);
+ assert.equal(h.node('maintenance-decide').hidden,true);
+ await h.fire('maintenance-approve');
+ assert.equal(h.calls.length,3);
+ h.responses.push(inspectionView('running'));
+ await h.fire('maintenance-refresh');
+ h.responses.push(inspectionView('complete',{
+  id:'11111111-2222-4222-8222-333333333333',
+  receipt:{activeState:'active',subState:'running'},
+ }));
+ await h.fire('maintenance-refresh');
+ assert.equal(h.node('maintenance-receipt').hidden,true);
+ assert.equal(h.node('maintenance-receipt').textContent,'');
+});
+
+test('after a terminal receipt a refresh can discover a new request without approving it',async()=>{
+ const h=harness(inspectionReady());
+ h.responses.push(inspectionView('complete',{receipt:{activeState:'active',subState:'running'}}));
+ await h.open();
+ const replacement='11111111-2222-4222-8222-333333333333';
+ h.responses.push(inspectionView('awaiting_approval',{id:replacement}));
+ await h.fire('maintenance-refresh');
+ assert.deepEqual(h.calls[2],{name:'nyx_vm_maintenance_current',args:{expectedPairingId:inspectionReady().id}});
+ assert.equal(h.node('maintenance-request-id').textContent,replacement);
+ assert.equal(h.node('maintenance-decide').hidden,false);
+ assert.equal(h.calls.some(c=>c.name.endsWith('_approve')),false);
+});
