@@ -86,8 +86,10 @@ test('the linked-user button sends a read-only request to the MCP app host', asy
 
 test('opening another login requests an exact already-connected profile without changing this panel',async()=>{
   const script=load('public').CONNECTIONS_PANEL_HTML.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const wiring=script.slice(script.indexOf("document.getElementById('nyx-open-linked-login').addEventListener"),
-    script.indexOf("document.getElementById('nyx-account-select').addEventListener"));
+  const start=script.indexOf("document.getElementById('nyx-open-linked-login').addEventListener");
+  const end=script.indexOf("document.getElementById('refresh').addEventListener",start);
+  assert.ok(start>=0&&end>start,'linked-login form wiring must exist');
+  const wiring=script.slice(start,end);
   const email={value:'first@example.com'};
   const prompts=[], statuses=[];
   let submit;
