@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isVmPairingId } from './vm-pairings';
+import { VM_DIAGNOSTIC_MODES_SQL } from './vm-access-modes';
 import { VmStagingAccess } from './vm-staging-access';
 
 const JOBS = 'nyx_vm_diagnostic_jobs_v1';
@@ -54,7 +55,7 @@ export class VmDiagnosticJobs {
     // The partial unique index protects the only active slot even if
     // concurrent submitters' statement snapshots were taken before the lock.
     await this.db.query(`WITH paired AS MATERIALIZED (
-        SELECT id FROM ${PAIRS} WHERE owner_id=$1 AND phase='ready'
+        SELECT id FROM ${PAIRS} WHERE owner_id=$1 AND phase='ready' AND access_mode IN ${VM_DIAGNOSTIC_MODES_SQL}
           AND ($3::uuid IS NULL OR id=$3::uuid) AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
       ), expired_output AS (
         UPDATE ${JOBS} SET stdout=NULL,stderr=NULL,exit_code=NULL WHERE owner_id=$1
@@ -94,7 +95,7 @@ export class VmDiagnosticJobs {
     const digest = this.digest(secret);
     if (!this.access.enabled || !isVmPairingId(pairing) || !digest) return null;
     const result = await this.db.query(`WITH paired AS MATERIALIZED (
-      SELECT owner_id,id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND phase='ready'
+      SELECT owner_id,id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND phase='ready' AND access_mode IN ${VM_DIAGNOSTIC_MODES_SQL}
         AND owner_id=ANY($3::text[]) AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
     ), picked AS (
       SELECT j.owner_id,j.pairing_id,j.id FROM ${JOBS} j

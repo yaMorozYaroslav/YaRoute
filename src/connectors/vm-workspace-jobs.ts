@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isVmPairingId } from './vm-pairings';
+import { VM_WORKSPACE_MODES_SQL } from './vm-access-modes';
 import { VmStagingAccess } from './vm-staging-access';
 
 const JOBS = 'nyx_vm_workspace_jobs_v1';
@@ -56,10 +57,19 @@ export class VmWorkspaceJobs {
     }
     const r=await this.db.query(`WITH p AS MATERIALIZED (
       SELECT id,owner_id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND owner_id=ANY($3::text[])
-        AND phase='ready' AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
+        AND phase='ready' AND access_mode IN ${VM_WORKSPACE_MODES_SQL} AND last_seen_at>=now()-interval '2 minutes' FOR UPDATE
       ) INSERT INTO ${CAPS} (owner_id,pairing_id,seen_at) SELECT owner_id,id,now() FROM p
       ON CONFLICT (pairing_id) DO UPDATE SET seen_at=excluded.seen_at WHERE ${CAPS}.owner_id=excluded.owner_id
       RETURNING pairing_id`,[pairing,digest,this.access.sqlOwnerKeys()]);
+    return r.rows.length===1;
+  }
+  async canRun(owner:string,pairing:string) {
+    this.access.require(owner);
+    if (!isVmPairingId(pairing)) return false;
+    const r=await this.db.query(`SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c
+      ON c.pairing_id=p.id AND c.owner_id=p.owner_id WHERE p.owner_id=$1 AND p.id=$2
+      AND p.phase='ready' AND p.access_mode IN ${VM_WORKSPACE_MODES_SQL}
+      AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '1 minute'`,[owner,pairing]);
     return r.rows.length===1;
   }
   async enqueue(owner: string,id: string,expectedPairingId: string,command: string) {
@@ -74,7 +84,7 @@ export class VmWorkspaceJobs {
     // concurrent submitters' statement snapshots were taken before the lock.
     const digest=createHash('sha256').update(command).digest('hex');
     await this.db.query(`WITH paired AS MATERIALIZED (
-        SELECT id FROM ${PAIRS} WHERE owner_id=$1 AND phase='ready'
+        SELECT id FROM ${PAIRS} WHERE owner_id=$1 AND phase='ready' AND access_mode IN ${VM_WORKSPACE_MODES_SQL}
           AND id=$3::uuid AND last_seen_at>=now()-interval '2 minutes'
           AND EXISTS (SELECT 1 FROM ${CAPS} c WHERE c.pairing_id=${PAIRS}.id AND c.owner_id=$1
             AND c.seen_at>=now()-interval '1 minute') FOR UPDATE
@@ -116,7 +126,7 @@ export class VmWorkspaceJobs {
     const digest = this.digest(secret);
     if (!this.access.enabled || !isVmPairingId(pairing) || !digest) return null;
     const result = await this.db.query(`WITH paired AS MATERIALIZED (
-      SELECT owner_id,id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND phase='ready'
+      SELECT owner_id,id FROM ${PAIRS} WHERE id=$1 AND worker_digest=$2 AND phase='ready' AND access_mode IN ${VM_WORKSPACE_MODES_SQL}
         AND owner_id=ANY($3::text[]) AND last_seen_at>=now()-interval '2 minutes'
         AND EXISTS (SELECT 1 FROM ${CAPS} c WHERE c.pairing_id=${PAIRS}.id
           AND c.owner_id=${PAIRS}.owner_id AND c.seen_at>=now()-interval '1 minute') FOR UPDATE

@@ -133,9 +133,9 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
 
     const requestId=randomUUID();
     assert.deepEqual(await checked(alice,'nyx_vm_hostname_request',{requestId}),{id:requestId,status:'unavailable'});
-    const register=async token=>{
+    const register=async (token,accessMode='limited_non_root')=>{
       const proof=secret(); const credential=secret();
-      const vm=await checked(token,'nyx_vm_pairing_begin',{label:'Test VM',enrollmentDigest:sha(proof)});
+      const vm=await checked(token,'nyx_vm_pairing_begin',{label:'Test VM',enrollmentDigest:sha(proof),accessMode});
       assert.equal(vm.status,'pending');
       assert.equal(vm.canRunJobs,false);
       assert.equal((await worker(vm.id,'enroll',proof,{workerCredentialDigest:sha(credential)})).status,200);
@@ -148,7 +148,7 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
       assert.equal(ready.jobNetwork,'offline');
       return {id:vm.id,credential};
     };
-    const a=await register(alice); const b=await register(bob);
+    const a=await register(alice,'full_non_root_and_sudo'); const b=await register(bob);
     assert.ok(!(await names(alice)).includes('nyx_vm_workspace_run'));
     assert.equal((await worker(a.id,'workspace/claim',a.credential)).status,404);
     workspaceOn=true;
@@ -160,7 +160,13 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
     const q=(token,args=wArgs)=>checked(token,'nyx_vm_workspace_run',args);
     const statusW=(token)=>checked(token,'nyx_vm_workspace_status',{expectedPairingId:a.id,id:wId});
     assert.equal((await q(alice)).status,'unavailable');
+    assert.equal((await checked(alice,'nyx_vm_pairing_status')).canRunWorkspace,false);
+    const limited=await worker(b.id,'heartbeat',b.credential,{offlineSelfTestPassed:true,workspaceReady:true});
+    assert.deepEqual(await limited.json(),{accepted:true,canRunJobs:true},'A worker cannot self-enable full mode.');
+    assert.equal((await q(bob,{...wArgs,expectedPairingId:b.id})).status,'unavailable');
+    assert.equal((await worker(b.id,'workspace/claim',b.credential)).status,401);
     assert.equal((await worker(a.id,'heartbeat',a.credential,{offlineSelfTestPassed:true,workspaceReady:true})).status,200);
+    assert.equal((await checked(alice,'nyx_vm_pairing_status')).canRunWorkspace,true);
     assert.equal((await q(bob)).status,'unavailable');
     assert.equal((await q(alice)).status,'pending');
     assert.equal((await q(alice)).status,'pending');

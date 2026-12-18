@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { allowsDiagnostics, isVmAccessMode, StoredVmAccessMode, VmAccessMode } from './vm-access-modes';
 import { VmStagingAccess } from './vm-staging-access';
 
-type Row = { id: string; label: string; phase: string; last_seen_at: Date | null };
+type Row = { id: string; label: string; access_mode: StoredVmAccessMode; phase: string; last_seen_at: Date | null };
 interface PairingDb {
   query(sql: string, values?: unknown[]): Promise<{ rows: Row[] }>;
 }
@@ -22,6 +23,10 @@ export class VmPairings {
       enrollment_digest text, enrollment_expires_at timestamptz NOT NULL,
       worker_digest text, last_seen_at timestamptz
     )`);
+    // Existing pairings retain only the original diagnostic/approved service features.
+    await this.db.query(`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS access_mode text NOT NULL
+      DEFAULT 'legacy' CHECK (access_mode IN ('legacy','limited_non_root','full_non_root','limited_sudo','limited_non_root_and_sudo','full_non_root_and_sudo'))`);
+    await this.db.query(`ALTER TABLE ${TABLE} ALTER COLUMN access_mode SET DEFAULT 'limited_non_root'`);
   }
 
   async revokeRemovedStagingOwners() {
@@ -36,26 +41,27 @@ export class VmPairings {
   }
   private view(row: Row) {
     return { id: row.id, label: row.label, status: row.phase,
-      lastSeenAt: row.last_seen_at, jobNetwork: 'offline' as const, canRunJobs: this.diagnosticsAvailable && row.phase === 'ready' };
+      lastSeenAt: row.last_seen_at, accessMode: row.access_mode, jobNetwork: 'offline' as const,
+      canRunJobs: this.diagnosticsAvailable && row.phase === 'ready' && allowsDiagnostics(row.access_mode) };
   }
 
   // The owner supplies a digest of a random proof generated on the VM. The
   // raw proof never passes through MCP. Reissuing an expired code changes the ID.
-  async begin(owner: string, label: string, enrollmentDigest: string) {
+  async begin(owner: string, label: string, enrollmentDigest: string, accessMode: VmAccessMode = 'limited_non_root') {
     this.access.require(owner);
-    if (!label || label.length > 64 || /[\u0000-\u001f\u007f]/.test(label) || !DIGEST.test(enrollmentDigest)) {
+    if (!isVmAccessMode(accessMode) || !label || label.length > 64 || /[\u0000-\u001f\u007f]/.test(label) || !DIGEST.test(enrollmentDigest)) {
       throw new Error('VM_PAIRING_INPUT_INVALID');
     }
     const result = await this.db.query(`INSERT INTO ${TABLE}
-      (owner_id,id,label,phase,enrollment_digest,enrollment_expires_at)
-      VALUES ($1,$2,$3,'pending',$4,now()+interval '10 minutes')
+      (owner_id,id,label,phase,enrollment_digest,enrollment_expires_at,access_mode)
+      VALUES ($1,$2,$3,'pending',$4,now()+interval '10 minutes',$5)
       ON CONFLICT (owner_id) DO UPDATE SET id=excluded.id,label=excluded.label,
-        phase='pending', enrollment_digest=excluded.enrollment_digest,
+        phase='pending', enrollment_digest=excluded.enrollment_digest, access_mode=excluded.access_mode,
         enrollment_expires_at=excluded.enrollment_expires_at,
         worker_digest=NULL,last_seen_at=NULL
       WHERE ${TABLE}.phase='revoked' OR
         (${TABLE}.phase='pending' AND ${TABLE}.enrollment_expires_at<=now())
-      RETURNING id,label,phase,last_seen_at`, [owner, randomUUID(), label, enrollmentDigest]);
+      RETURNING id,label,phase,last_seen_at,access_mode`, [owner, randomUUID(), label, enrollmentDigest, accessMode]);
     if (!result.rows[0]) throw new Error('VM_PAIRING_ALREADY_EXISTS');
     return {...this.view(result.rows[0]), enrollmentExpiresInSeconds:600};
   }
@@ -71,19 +77,19 @@ export class VmPairings {
 
   async heartbeat(id: string, credential: string, offlineSelfTestPassed: boolean) {
     const digest = this.digest(credential);
-    if (!this.access.enabled || !isVmPairingId(id) || !digest) return false;
+    if (!this.access.enabled || !isVmPairingId(id) || !digest) return null;
     // The test report is the worker's own claim, not remote attestation. This
-    // preview intentionally cannot accept or dispatch commands.
+    // mode is stored by the owner at enrollment, never taken from worker reports.
     const result = await this.db.query(`UPDATE ${TABLE}
       SET phase=CASE WHEN $3::boolean THEN 'ready' ELSE 'enrolled' END,last_seen_at=now()
       WHERE id=$1 AND worker_digest=$2 AND phase IN ('enrolled','ready') AND owner_id=ANY($4::text[])
-      RETURNING id`, [id,digest,offlineSelfTestPassed,this.access.sqlOwnerKeys()]);
-    return result.rows.length === 1;
+      RETURNING access_mode`, [id,digest,offlineSelfTestPassed,this.access.sqlOwnerKeys()]);
+    return result.rows[0]?.access_mode ?? null;
   }
 
   async status(owner: string) {
     this.access.require(owner);
-    const result = await this.db.query(`SELECT id,label,last_seen_at,CASE
+    const result = await this.db.query(`SELECT id,label,last_seen_at,access_mode,CASE
       WHEN phase='pending' AND enrollment_expires_at<=now() THEN 'expired'
       WHEN phase='ready' AND last_seen_at < now()-interval '2 minutes' THEN 'offline'
       ELSE phase END AS phase FROM ${TABLE} WHERE owner_id=$1`,[owner]);
