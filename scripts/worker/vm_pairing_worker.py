@@ -450,6 +450,22 @@ def start_named_service(job, pairing):
     return start_docker_service(job, pairing, job.get("action"), named=True)
 
 
+def approval_key_matches(filename, message, proof):
+    try:
+        with os.fdopen(os.open(STATE / filename, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)) as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size not in (64, 65)):
+                return False
+            key = handle.read(66).strip()
+            if not SECRET.fullmatch(key):
+                return False
+        expected = hmac.new(bytes.fromhex(key), message.encode("ascii"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(proof, expected)
+    except (OSError, UnicodeError, ValueError):
+        return False
+
+
 def start_docker_service(job, pairing, action=None, *, named=False):
     """Bounded admin action; validate and durably consume the owner's proof first."""
     fields = {"id", "operation", "expiresAt", "proof"} | ({"action"} if named else set())
@@ -471,18 +487,17 @@ def start_docker_service(job, pairing, action=None, *, named=False):
     if not 0 < until - time.time() <= 600:
         raise WorkerError("Docker approval expired or invalid.")
     state_path()
-    with os.fdopen(os.open(STATE / "docker-approval-key", os.O_RDONLY | os.O_NOFOLLOW)) as handle:
-        info = os.fstat(handle.fileno())
-        key = handle.read(66).strip()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600
-                or not SECRET.fullmatch(key)):
-            raise WorkerError("Docker approval key unavailable.")
     message = f"nestnyx-dev/admin/v1\n{DOCKER_START_ACTION}\n{pairing}\n{ident}\n{expires}\n"
     if named:
         message = (f"nestnyx-dev/admin/manifest/v1\n{action['name']}\n{unit}\n{action['manifestDigest']}\n"
                    f"{pairing}\n{ident}\n{expires}\n")
-    expected = hmac.new(bytes.fromhex(key), message.encode("ascii"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(proof, expected):
+    verified = approval_key_matches("docker-approval-key", message, proof)
+    if not verified:
+        # Optional separate delegate, provisioned only by the VM administrator.
+        # It is scoped to the same fixed operations and exact pairing/request.
+        prefix = "nestnyx-dev/admin/manifest-totp/v1" if named else "nestnyx-dev/admin/totp/v1"
+        verified = approval_key_matches("docker-totp-delegate-key", prefix+"\n"+message.split("\n",1)[1], proof)
+    if not verified:
         raise WorkerError("Docker approval was not verified.")
     used = STATE / "docker-approval-used"
     private_directory(used, 0, 0o700, 0)
@@ -547,7 +562,7 @@ def maintenance_tick(state, pending, allowed, docker_offered=False, named_offere
     if pending is not None:
         return pending
     locally_ready = bool(SELECTED_SLOT and os.geteuid() == 0
-                        and (STATE / "docker-approval-key").is_file()
+                        and ((STATE / "docker-approval-key").is_file() or (STATE / "docker-totp-delegate-key").is_file())
                         and (STATE / "docker-approval-used").is_dir())
     docker_ready = bool(docker_offered and locally_ready)
     registered = owner_action_catalog() if named_offered and locally_ready else []

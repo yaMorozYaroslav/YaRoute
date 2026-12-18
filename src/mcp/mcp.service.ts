@@ -139,7 +139,8 @@ export class McpService {
         const maintenance=vmPairings.vmMaintenance();
         const canInspectWorkerService=await maintenance.canInspect(owner,status.id);
         return {...live,canInspectWorkerService,
-          ...(canInspectWorkerService&&maintenance.namedStartEnabled ? {canSaveOwnerActions:true} : {})};
+          ...(canInspectWorkerService&&maintenance.registrationsEnabled ? {canSaveOwnerActions:true} : {}),
+          ...(canInspectWorkerService&&await maintenance.requiresTotp(owner,status.id) ? {adminTotpRequired:true} : {})};
       }));
       server.registerTool('nyx_vm_pairing_revoke', {
         description: 'Revoke the specified current VM pairing for this authenticated account. A stale ID will not revoke a replacement.',
@@ -184,7 +185,7 @@ export class McpService {
       },async ({expectedPairingId})=>this.safeTool(async ()=>
         (await maintenance.prepare(this.connectorOwner(),expectedPairingId,'start_docker_service')) ??
         {pairingId:expectedPairingId,status:'unavailable'}));
-      if (maintenance.namedStartEnabled) {
+      if (maintenance.registrationsEnabled) {
         server.registerTool('nyx_vm_list_owner_actions',{
           description:'Read fixed admin actions and their saved panel aliases for this VM. No writes or execution.',
           inputSchema:reqSchema,
@@ -192,15 +193,15 @@ export class McpService {
         },async ({expectedPairingId})=>this.safeTool(async ()=>
           maintenance.listWithAliases(this.connectorOwner(),expectedPairingId)));
         server.registerTool('nyx_vm_save_owner_action_alias',{
-          description:'On explicit panel submit, save a label for one already owner-registered service start. No VM writes, permission grants, or execution.',
-          inputSchema:reqSchema.extend({name:z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),unit:z.enum(['docker.service','containerd.service'])}).strict(),
+          description:'On explicit panel submit, add one supported service action to this pairing’s allowlist. No VM writes or execution.',
+          inputSchema:reqSchema.extend({name:z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),unit:z.enum(['docker.service','containerd.service']),otp:z.string().regex(/^[0-9]{6}$/).optional()}).strict(),
           _meta:{ui:{visibility:['app']}},
           annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
-        },async ({expectedPairingId,name,unit})=>this.safeTool(async ()=>
-          (await maintenance.saveAlias(this.connectorOwner(),expectedPairingId,name,unit)) ??
+        },async ({expectedPairingId,name,unit,otp})=>this.safeTool(async ()=>
+          (await maintenance.saveAlias(this.connectorOwner(),expectedPairingId,name,unit,otp)) ??
           {pairingId:expectedPairingId,status:'unavailable'}));
         server.registerTool('nyx_vm_prepare_owner_action',{
-          description:'Propose one registered owner action or saved alias on the exact pairing. Cannot approve or execute it.',
+          description:'Propose one saved owner action on the exact pairing. Cannot approve or execute it.',
           inputSchema:reqSchema.extend({name:z.string().max(32)}),
           annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
         },async ({expectedPairingId,name})=>this.safeTool(async ()=>
@@ -225,11 +226,11 @@ export class McpService {
           description:approved ?
             'Confirm the displayed maintenance approval. A Docker start additionally requires a proof produced independently by the VM owner.' :
             'Confirm this exact in-panel owner denial. The requested inspection cannot run.',
-          inputSchema:decisionSchema.extend({proof:z.string().regex(/^[a-f0-9]{64}$/).optional()}),
+          inputSchema:decisionSchema.extend({proof:z.string().regex(/^[a-f0-9]{64}$/).optional(),otp:z.string().regex(/^[0-9]{6}$/).optional()}),
           _meta:{ui:{visibility:['app']}},
           annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
-        },async ({id,expectedPairingId,proof})=>this.safeTool(async ()=>
-          (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved,proof)) ??
+        },async ({id,expectedPairingId,proof,otp})=>this.safeTool(async ()=>
+          (await maintenance.decide(this.connectorOwner(),expectedPairingId,id,approved,proof,otp)) ??
           {id,pairingId:expectedPairingId,status:'unavailable'}));
       }
     }

@@ -334,7 +334,7 @@ test('Docker start displays its action and accepts only a request-specific owner
  await h.open();
  assert.match(h.node('maintenance-operation').textContent,/Start docker.service only/);
  assert.equal(h.node('maintenance-proof-line').hidden,false);
- assert.equal(h.node('maintenance-signed-expiry').textContent,'Approval to sign expires at '+docker.expiresAt);
+ assert.equal(h.node('maintenance-signed-expiry').textContent,'Approval expires at '+docker.expiresAt);
  await h.fire('maintenance-approve');
  assert.match(h.node('maintenance-status').textContent,/one-time proof/);
  assert.equal(h.calls.length,2);
@@ -414,4 +414,45 @@ test('access controls choose only valid combinations and disclose a blocked full
   assert.equal(h.calls[1]?.args.accessMode,expected??undefined);
   if(choice==='full'&&expected)assert.match(h.node('access-status').textContent,/workspace unavailable/);
  }
+});
+
+test('one click adds a supported action without queueing or approving it',async()=>{
+ const h=harness({...inspectionReady(),canSaveOwnerActions:true});
+ h.responses.push(noInspection());
+ await h.open();
+ const pairingId=inspectionReady().id;
+ const saved={name:'start-docker',unit:'docker.service',registeredName:'docker-start',available:true};
+ h.responses.push({...saved,pairingId,status:'saved'},{pairingId,actions:[],savedActions:[saved]});
+ await h.fire('action-add-docker');
+ assert.deepEqual(h.calls.slice(2),[
+  {name:'nyx_vm_save_owner_action_alias',args:{expectedPairingId:pairingId,name:'start-docker',unit:'docker.service'}},
+  {name:'nyx_vm_list_owner_actions',args:{expectedPairingId:pairingId}},
+ ]);
+ assert.match(h.node('action-alias-status').textContent,/Nothing ran/);
+});
+
+test('configured authenticator requires fresh code fields and clears codes after use',async()=>{
+ const h=harness({...inspectionReady(),canSaveOwnerActions:true,adminTotpRequired:true});
+ h.responses.push(noInspection());
+ await h.open();
+ const pairingId=inspectionReady().id;
+ await h.fire('action-add-docker');
+ assert.equal(h.calls.length,2);
+ h.node('action-add-code').value='123456';
+ const saved={name:'start-docker',unit:'docker.service',registeredName:'docker-start',available:true};
+ h.responses.push({...saved,pairingId,status:'saved'},{pairingId,actions:[],savedActions:[saved]});
+ await h.fire('action-add-docker');
+ assert.equal(h.calls[2].args.otp,'123456');
+ assert.equal(h.node('action-add-code').value,'');
+ const req={id:'96ceb5dd-834d-48d3-914a-42fa91766090',pairingId,
+  operation:'start_docker_service',status:'awaiting_approval',expiresAt:new Date(Date.now()+60000).toISOString()};
+ h.responses.push(req);
+ await h.fire('maintenance-refresh');
+ await h.fire('maintenance-approve');
+ assert.match(h.node('maintenance-status').textContent,/fresh six-digit code/);
+ h.node('maintenance-proof').value='012345';
+ h.responses.push({...req,status:'pending'});
+ await h.fire('maintenance-approve');
+ assert.deepEqual(h.calls.at(-1),{name:'nyx_vm_maintenance_approve',args:{id:req.id,expectedPairingId:pairingId,otp:'012345'}});
+ assert.equal(h.node('maintenance-proof').value,'');
 });

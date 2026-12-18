@@ -1,6 +1,7 @@
+import type { VmAdminTotp } from './vm-admin-totp';
 import { VM_SUDO_MODES_SQL } from './vm-access-modes';
 import { z } from 'zod';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { isVmPairingId } from './vm-pairings';
 import { VmStagingAccess } from './vm-staging-access';
 
@@ -15,7 +16,15 @@ export const namedActionName=z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).refine(s
 export const namedAction=z.object({name:namedActionName,unit:z.enum(['docker.service','containerd.service']),manifestDigest:z.string().length(64).regex(/^[a-f0-9]{64}$/)}).strict();
 export const ownerActionCatalog=z.array(namedAction).max(8).refine(xs=>new Set(xs.map(x=>x.name)).size===xs.length);
 type NamedAction=z.infer<typeof namedAction>;
-type ActionAlias={name:string;source:NamedAction};
+const DOCKER_BUILTIN={kind:'builtin_docker_start_v1'} as const;
+const builtinSource=z.object({kind:z.literal(DOCKER_BUILTIN.kind)}).strict();
+const actionSource=z.union([namedAction,builtinSource]);
+type ActionSource=z.infer<typeof actionSource>;
+type ActionAlias={name:string;source:ActionSource};
+const dockerSourceSql="'"+JSON.stringify(DOCKER_BUILTIN)+"'::jsonb";
+const registrationSql=(source:string)=>`EXISTS (SELECT 1 FROM ${ALIASES} a
+  WHERE a.owner_id=p.owner_id AND a.pairing_id=p.id AND a.source=${source})`;
+const dockerOption={name:'docker-start',unit:'docker.service'} as const;
 type AliasRow={name:string;source:unknown};
 type Operation=typeof VM_MAINTENANCE_OPERATION|typeof DOCKER_START_OPERATION;
 const proofPattern=/^[a-f0-9]{64}$/;
@@ -42,7 +51,13 @@ const currentStatus = `CASE
 
 // Table and type accept no command, unit, path, arguments or free text.
 export class VmMaintenanceApprovals {
-  constructor(private readonly db:MaintenanceDb,private readonly access:VmStagingAccess,readonly dockerStartEnabled=false,readonly namedStartEnabled=false) {}
+  constructor(private readonly db:MaintenanceDb,private readonly access:VmStagingAccess,readonly dockerStartEnabled=false,readonly namedStartEnabled=false,private readonly factors?:VmAdminTotp) {}
+
+  get registrationsEnabled() { return this.dockerStartEnabled || this.namedStartEnabled; }
+
+  async requiresTotp(owner:string,pairing:string) {
+    return await this.factors?.configured(owner,pairing) ?? false;
+  }
 
   async initialize() {
     await this.db.query(`CREATE TABLE IF NOT EXISTS ${CAPS} (
@@ -61,6 +76,7 @@ export class VmMaintenanceApprovals {
     await this.db.query(`ALTER TABLE ${REQ} ADD COLUMN IF NOT EXISTS approval_proof text`);
     await this.db.query(`ALTER TABLE ${CAPS} ADD COLUMN IF NOT EXISTS named_actions jsonb NOT NULL DEFAULT '[]'::jsonb`);
     await this.db.query(`ALTER TABLE ${CAPS} ADD COLUMN IF NOT EXISTS named_seen_at timestamptz`);
+    await this.db.query(`ALTER TABLE ${CAPS} ADD COLUMN IF NOT EXISTS docker_seen_at timestamptz`);
     await this.db.query(`ALTER TABLE ${REQ} ADD COLUMN IF NOT EXISTS named_action jsonb`);
     await this.db.query(`CREATE UNIQUE INDEX IF NOT EXISTS nyx_vm_maintenance_requests_v1_active ON ${REQ}
       (owner_id,pairing_id) WHERE status IN ('awaiting_approval','pending','running')`);
@@ -142,14 +158,25 @@ export class VmMaintenanceApprovals {
     return check.success ? check.data : [];
   }
 
+  private async dockerAvailable(owner:string,pairing:string) {
+    this.access.require(owner);
+    if (!this.dockerStartEnabled || !isVmPairingId(pairing)) return false;
+    const r=await this.db.query(`SELECT p.id FROM ${CAPS} c JOIN ${PAIRS} p
+      ON p.id=c.pairing_id AND p.owner_id=c.owner_id WHERE p.owner_id=$1 AND p.id=$2
+      AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
+      AND c.docker_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
+      AND p.last_seen_at>=now()-interval '2 minutes'`,[owner,pairing]);
+    return r.rows.length===1;
+  }
+
   private async savedAliases(owner:string,pairing:string):Promise<ActionAlias[]> {
     this.access.require(owner);
-    if (!this.namedStartEnabled || !isVmPairingId(pairing)) return [];
+    if (!this.registrationsEnabled || !isVmPairingId(pairing)) return [];
     const result=await this.db.query(`SELECT a.name,a.source FROM ${ALIASES} a
       JOIN ${PAIRS} p ON p.owner_id=a.owner_id AND p.id=a.pairing_id
       WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL} ORDER BY a.name`,[owner,pairing]);
     return (result.rows as unknown as AliasRow[]).flatMap(row=>{
-      const source=namedAction.safeParse(row.source);
+      const source=actionSource.safeParse(row.source);
       return source.success && namedActionName.safeParse(row.name).success ? [{name:row.name,source:source.data}] : [];
     });
   }
@@ -159,27 +186,36 @@ export class VmMaintenanceApprovals {
   }
 
   async listWithAliases(owner:string,pairing:string) {
-    const actions=await this.ownerActions(owner,pairing);
-    const savedActions=(await this.savedAliases(owner,pairing)).map(alias=>({
-      name:alias.name,unit:alias.source.unit,registeredName:alias.source.name,
-      available:actions.some(action=>this.sameSource(action,alias.source)),
+    const [named,docker,aliases]=await Promise.all([
+      this.ownerActions(owner,pairing),this.dockerAvailable(owner,pairing),this.savedAliases(owner,pairing)]);
+    const actions=docker ? [dockerOption,...named] : named;
+    const savedActions=aliases.map(({name,source})=>({
+      name,unit:'kind' in source ? dockerOption.unit : source.unit,
+      registeredName:'kind' in source ? dockerOption.name : source.name,
+      available:'kind' in source ? docker : named.some(action=>this.sameSource(action,source)),
     }));
     return {pairingId:pairing,actions,savedActions};
   }
 
-  async saveAlias(owner:string,pairing:string,name:string,unit:unknown) {
+  async saveAlias(owner:string,pairing:string,name:string,unit:unknown,otp?:string) {
     this.access.require(owner);
-    if (!this.namedStartEnabled || !isVmPairingId(pairing) || !namedActionName.safeParse(name).success) return null;
-    const actions=await this.ownerActions(owner,pairing);
-    if (actions.some(action=>action.name===name)) return null;
-    const source=actions.filter(action=>action.unit===unit).sort((a,b)=>a.name.localeCompare(b.name))[0];
-    if (!source) return null;
+    if (!this.registrationsEnabled || !isVmPairingId(pairing) || !namedActionName.safeParse(name).success) return null;
+    const [actions,docker]=await Promise.all([this.ownerActions(owner,pairing),this.dockerAvailable(owner,pairing)]);
+    const source=unit===dockerOption.unit && docker ? DOCKER_BUILTIN :
+      actions.filter(action=>action.unit===unit).sort((a,b)=>a.name.localeCompare(b.name))[0];
+    if (!source || actions.some(action=>action.name===name)) return null;
+    if (await this.requiresTotp(owner,pairing)) {
+      if (!await this.factors?.consume(owner,pairing,otp)) return null;
+    } else if (otp!==undefined) return null;
     await this.db.query(`WITH eligible AS MATERIALIZED (
       SELECT p.id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
       WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
         AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
-        AND c.named_seen_at>=now()-interval '2 minutes' AND c.named_actions @> jsonb_build_array($4::jsonb)
-        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.named_actions) item WHERE item->>'name'=$3)
+        AND (($4::jsonb=${dockerSourceSql} AND c.docker_seen_at>=now()-interval '2 minutes')
+          OR ($4::jsonb<>${dockerSourceSql} AND c.named_seen_at>=now()-interval '2 minutes'
+            AND c.named_actions @> jsonb_build_array($4::jsonb)))
+        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.named_actions) item
+          WHERE item->>'name'=$3)
       FOR UPDATE OF p
       ) INSERT INTO ${ALIASES}(owner_id,pairing_id,name,source,slot)
       SELECT $1,id,$3,$4::jsonb,slot FROM eligible CROSS JOIN LATERAL (
@@ -187,17 +223,21 @@ export class VmMaintenanceApprovals {
         WHERE NOT EXISTS(SELECT 1 FROM ${ALIASES} a WHERE a.owner_id=$1 AND a.pairing_id=$2 AND a.slot=n)
         ORDER BY n LIMIT 1
       ) available ON CONFLICT DO NOTHING`,[owner,pairing,name,JSON.stringify(source)]);
-    const catalog=await this.listWithAliases(owner,pairing);
-    const saved=catalog.savedActions.find(action=>action.name===name && action.unit===source.unit &&
-      action.registeredName===source.name && action.available);
-    return saved ? {...saved,pairingId:pairing,status:'saved' as const} : null;
+    const [saved,catalog]=await Promise.all([this.savedAliases(owner,pairing),this.listWithAliases(owner,pairing)]);
+    if (!saved.some(a=>a.name===name && ('kind' in a.source ?
+      'kind' in source : !('kind' in source) && this.sameSource(a.source,source)))) return null;
+    const entry=catalog.savedActions.find(action=>action.name===name && action.available);
+    return entry ? {...entry,pairingId:pairing,status:'saved' as const} : null;
   }
 
   async prepareNamed(owner:string,pairing:string,name:string) {
     if (!namedActionName.safeParse(name).success) return null;
-    const actions=await this.ownerActions(owner,pairing);
     const alias=(await this.savedAliases(owner,pairing)).find(item=>item.name===name);
-    const action=alias ? actions.find(item=>this.sameSource(item,alias.source)) : actions.find(item=>item.name===name);
+    if (alias && 'kind' in alias.source) return this.prepare(owner,pairing,DOCKER_START_OPERATION);
+    const actions=await this.ownerActions(owner,pairing);
+    const source=alias?.source;
+    const action=source && !('kind' in source) ? actions.find(item=>this.sameSource(item,source)) : actions.find(item=>item.name===name);
+    // The transaction below independently enforces enrollment + registration.
     return action ? this.prepare(owner,pairing,DOCKER_START_OPERATION,action) : null;
   }
 
@@ -214,6 +254,9 @@ export class VmMaintenanceApprovals {
         WHERE p.owner_id=$1 AND p.id=$2 AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
           AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
         AND ($5::jsonb IS NULL OR (c.named_seen_at>=now()-interval '2 minutes' AND c.named_actions @> jsonb_build_array($5::jsonb)))
+        AND ($4='inspect_worker_service' OR p.access_mode='legacy' OR
+          (${registrationSql(`COALESCE($5::jsonb,${dockerSourceSql})`)} AND
+           ($5::jsonb IS NOT NULL OR c.docker_seen_at>=now()-interval '2 minutes')))
         FOR UPDATE OF p
       ) INSERT INTO ${REQ}(id,owner_id,pairing_id,status,operation,named_action)
       SELECT $3,$1,id,'awaiting_approval',$4,$5::jsonb FROM eligible WHERE
@@ -223,12 +266,28 @@ export class VmMaintenanceApprovals {
     return current && (action ? (current.operation===NAMED_START_OPERATION && current.action?.name===action.name && current.action?.manifestDigest===action.manifestDigest) : current.operation===operation) && ['awaiting_approval','pending','running'].includes(current.status) ? current : null;
   }
 
-  async decide(owner:string,pairing:string,id:string,approved:boolean,proof?:string) {
+  async decide(owner:string,pairing:string,id:string,approved:boolean,proof?:string,otp?:string) {
     this.access.require(owner);
     if (!isVmPairingId(pairing) || !isVmPairingId(id)) return null;
+    if ((proof!==undefined && otp!==undefined) || (!approved && otp!==undefined)) return null;
+    if (approved && await this.requiresTotp(owner,pairing)) {
+      const entry=await this.read(owner,id,pairing);
+      if (!entry || entry.status!=='awaiting_approval') return entry;
+      if (entry.operation!==VM_MAINTENANCE_OPERATION) {
+        if (proof!==undefined || (entry.operation===DOCKER_START_OPERATION&&!this.dockerStartEnabled) ||
+            (entry.operation===NAMED_START_OPERATION&&(!this.namedStartEnabled||!entry.action)))return entry;
+        const key=await this.factors?.consume(owner,pairing,otp);
+        if (!key) return entry;
+        const expires=new Date(entry.expiresAt).toISOString();
+        const body=entry.action ?
+          `nestnyx-dev/admin/manifest-totp/v1\n${entry.action.name}\n${entry.action.unit}\n${entry.action.manifestDigest}\n${pairing}\n${id}\n${expires}\n` :
+          `nestnyx-dev/admin/totp/v1\n${DOCKER_START_OPERATION}\n${pairing}\n${id}\n${expires}\n`;
+        proof=createHmac('sha256',key).update(body,'ascii').digest('hex');
+      } else if(otp!==undefined) return entry;
+    } else if(otp!==undefined) return null;
     if (proof!==undefined && (!approved || (!this.dockerStartEnabled && !this.namedStartEnabled) || !proofPattern.test(proof))) return null;
     const result=await this.db.query(`WITH eligible AS MATERIALIZED (
-      SELECT p.id FROM ${PAIRS} p WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL}
+      SELECT p.id,p.owner_id,p.access_mode FROM ${PAIRS} p WHERE p.owner_id=$1 AND p.id=$2 AND p.phase IN ('ready','enrolled') AND p.access_mode IN ${VM_SUDO_MODES_SQL}
         AND (NOT $4::boolean OR (p.phase='ready' AND p.last_seen_at>=now()-interval '2 minutes'
           AND EXISTS(SELECT 1 FROM ${CAPS} c WHERE c.owner_id=p.owner_id AND c.pairing_id=p.id
             AND c.seen_at>=now()-interval '2 minutes'))) FOR UPDATE
@@ -237,7 +296,8 @@ export class VmMaintenanceApprovals {
         AND r.status='awaiting_approval' AND r.expires_at>now()
         AND (NOT $4::boolean OR (r.operation='inspect_worker_service' AND $5::text IS NULL)
           OR (r.operation='start_docker_service' AND $5::text IS NOT NULL AND
-              ((r.named_action IS NULL AND $6::boolean) OR (r.named_action IS NOT NULL AND $7::boolean))))
+              ((r.named_action IS NULL AND $6::boolean) OR (r.named_action IS NOT NULL AND $7::boolean))
+              AND (p.access_mode='legacy' OR ${registrationSql(`COALESCE(r.named_action,${dockerSourceSql})`)})))
       RETURNING r.*`,[owner,pairing,id,approved,proof??null,this.dockerStartEnabled,this.namedStartEnabled]);
     return this.view(result.rows[0]) ?? this.read(owner,id,pairing);
   }
@@ -270,22 +330,25 @@ export class VmMaintenanceApprovals {
     const catalog=ownerActionCatalog.safeParse(ownerActions??[]);
     if (!catalog.success) return null;
     const named=JSON.stringify(this.namedStartEnabled ? catalog.data : []);
-    if (this.namedStartEnabled) await this.db.query(`UPDATE ${CAPS} c SET named_actions=$4::jsonb,named_seen_at=now()
+    const docker=this.dockerStartEnabled && dockerStartReady;
+    if (this.registrationsEnabled) await this.db.query(`UPDATE ${CAPS} c SET
+      named_actions=$4::jsonb,named_seen_at=now(),docker_seen_at=CASE WHEN $5::boolean THEN now() END
       FROM ${PAIRS} p WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[])
         AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL} AND p.last_seen_at>=now()-interval '2 minutes' AND p.id=c.pairing_id AND p.owner_id=c.owner_id
-        AND c.seen_at>=now()-interval '2 minutes'`,[pairing,digest,this.access.sqlOwnerKeys(),named]);
+        AND c.seen_at>=now()-interval '2 minutes'`,[pairing,digest,this.access.sqlOwnerKeys(),named,docker]);
     const result=await this.db.query(`WITH eligible AS MATERIALIZED (
-      SELECT p.id,p.owner_id FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
+      SELECT p.id,p.owner_id,p.access_mode FROM ${PAIRS} p JOIN ${CAPS} c ON c.owner_id=p.owner_id AND c.pairing_id=p.id
         WHERE p.id=$1 AND p.worker_digest=$2 AND p.owner_id=ANY($3::text[]) AND p.phase='ready' AND p.access_mode IN ${VM_SUDO_MODES_SQL}
           AND p.last_seen_at>=now()-interval '2 minutes' AND c.seen_at>=now()-interval '2 minutes'
         FOR UPDATE OF p
       ), claimed AS (
         UPDATE ${REQ} r SET status='running',claim_until=now()+interval '90 seconds' FROM eligible p
         WHERE r.owner_id=p.owner_id AND r.pairing_id=p.id AND r.status='pending' AND r.expires_at>now()
-        AND (r.operation='inspect_worker_service' OR (r.approval_proof IS NOT NULL AND
-          ((r.named_action IS NULL AND $4::boolean) OR (r.named_action IS NOT NULL AND $5::jsonb @> jsonb_build_array(r.named_action)))))
+        AND (r.operation='inspect_worker_service' OR (r.approval_proof IS NOT NULL
+          AND (p.access_mode='legacy' OR ${registrationSql(`COALESCE(r.named_action,${dockerSourceSql})`)})
+          AND ((r.named_action IS NULL AND $4::boolean) OR (r.named_action IS NOT NULL AND $5::jsonb @> jsonb_build_array(r.named_action)))))
         RETURNING r.id,r.operation,r.expires_at,r.approval_proof,r.named_action
-      ) SELECT claimed.* FROM eligible LEFT JOIN claimed ON true`,[pairing,digest,this.access.sqlOwnerKeys(),this.dockerStartEnabled && dockerStartReady,named]);
+      ) SELECT claimed.* FROM eligible LEFT JOIN claimed ON true`,[pairing,digest,this.access.sqlOwnerKeys(),docker,named]);
     if (!result.rows[0]) return null;
     const {id,operation,expires_at,approval_proof,named_action}=result.rows[0];
     return {job:id ? {id,operation:named_action ? NAMED_START_OPERATION : operation,...(named_action ? {action:named_action} : {}),...(operation===DOCKER_START_OPERATION ? {expiresAt:expires_at,proof:approval_proof} : {})} : null};

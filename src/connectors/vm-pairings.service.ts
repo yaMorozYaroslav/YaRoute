@@ -1,3 +1,4 @@
+import { VmAdminTotp } from './vm-admin-totp';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Pool } from 'pg';
 import { VmWorkspaceJobs } from './vm-workspace-jobs';
@@ -37,8 +38,13 @@ export class VmPairingsService implements OnModuleInit, OnModuleDestroy {
       this.diagnostics = diagnostics;
     }
     if (process.env.NYX_VM_MAINTENANCE_PREVIEW === 'true') {
+      const factorKey=process.env.NYX_VM_ADMIN_TOTP_PREVIEW==='true' ? process.env.NYX_VM_ADMIN_TOTP_KEY : undefined;
+      if (process.env.NYX_VM_ADMIN_TOTP_PREVIEW==='true' && !/^[0-9a-f]{64}$/.test(factorKey??''))
+        throw new Error('VM_ADMIN_TOTP_SETTINGS_INVALID');
+      const factors=factorKey ? new VmAdminTotp(this.pool,this.access,factorKey) : undefined;
+      if (factors) await factors.initialize();
       const maintenance = new VmMaintenanceApprovals(this.pool,this.access,process.env.NYX_VM_DOCKER_START_PREVIEW === 'true',
-        process.env.NYX_VM_NAMED_START_PREVIEW === 'true');
+        process.env.NYX_VM_NAMED_START_PREVIEW === 'true',factors);
       await maintenance.initialize();
       this.maintenance = maintenance;
     }
