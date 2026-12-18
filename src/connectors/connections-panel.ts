@@ -17,8 +17,8 @@ const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connecti
 const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
 export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v18.html') : legacyConnectionsPanelUri;
 export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v18.html') : legacyConnectionsHomeUri;
-export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyx Dev · Connections' : '🟣 NestNyx Pro · Connections';
-export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyx Dev · Home' : '🏠 NestNyx Pro · Home';
+export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyxDev · Connections' : '🟣 NestNyxPro · Connections';
+export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyxDev · Home' : '🏠 NestNyxPro · Home';
 // Public users connect only their own storage; never show the operator's
 // private Rclone inventory in the shared, authenticated tenant UI.
 const publicTenantStorage = process.env.NYX_DEPLOYMENT_MODE === 'public' &&
@@ -39,7 +39,7 @@ const iconMarkup = iconOrigin
 export const CONNECTIONS_PANEL_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${connectionsIsDev ? 'NestNyx Dev · Connections' : 'NestNyx Pro · Connections'}</title>
+<title>${connectionsIsDev ? 'NestNyxDev · Connections' : 'NestNyxPro · Connections'}</title>
 <style>
 :root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}
 body{margin:0;padding:18px;max-width:950px;color:var(--nyx-fg,inherit)}
@@ -154,7 +154,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 </style></head>
 <body>
 <div id="nyx-quick">
-<strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyx Dev' : '🟣 NestNyx Pro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
+<strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyxDev' : '🟣 NestNyxPro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
 <button id="nyx-add" type="button" title="Add a connection" aria-label="Add a connection" aria-expanded="false" aria-controls="nyx-add-menu"><span class="nyx-plus-mark" aria-hidden="true"></span></button>
 </div>
 ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-cloud-worker-heading">
@@ -186,16 +186,17 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
  <div class="session-person-main"><div class="session-label" id="nyx-session-user">Checking signed-in account…</div>
  <div class="session-reference" id="nyx-session-reference">OAuth verification pending</div></div></div>
  <div class="session-actions"><button class="session-switch" id="nyx-add-google-login" type="button" aria-expanded="false" aria-controls="nyx-login-add-help">+ Add Google account</button>
- ${publicTenantStorage ? '<button class="session-switch" id="nyx-view-google-accounts" type="button">View linked Google accounts</button>' : ''}
+ <button class="session-switch" id="nyx-switch-account" type="button" disabled>Switch account</button>
+ ${publicTenantStorage ? '<button class="session-switch" id="nyx-view-google-accounts" type="button">View linked Google accounts (read only)</button>' : ''}
  <button class="session-switch" id="nyx-switch-login" type="button" aria-expanded="false" aria-controls="nyx-switch-help">About account views</button></div>
  <div id="nyx-login-add-help" hidden role="region" aria-label="Add a Google login">
  <strong>Keep your existing account connected.</strong>
- <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyx Dev' : 'NestNyx Pro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
+ <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
  <p>ChatGPT owns the Google login picker. NestNyx cannot start that native picker inside an MCP Apps iframe. This panel's cloud-account selector only shows storage authorized to the current login.</p>
  </div>
  <div id="nyx-switch-help" hidden role="region" aria-label="How multi-account views work">
  <strong>Both Google logins remain independently connected.</strong>
- <p>To work as another Google account, open a fresh panel for that connected login. This panel stays signed in as the account shown above.</p>
+ <p>Switch account opens a fresh working panel for another connected login. This panel stays signed in as the account shown above. You can also specify the linked login here.</p>
  <form id="nyx-open-linked-login" autocomplete="off">
   <label>Linked Google email <input id="nyx-linked-login-email" type="email" required maxlength="254" autocomplete="off" spellcheck="false"></label>
   <button type="submit">Open panel for this login</button>
@@ -302,7 +303,7 @@ window.addEventListener('message',function(event){
   if(m.error)p.reject(new Error(m.error.message||'Host refused the request'));
   else p.resolve(m.result);
  }
- if(m.method==='ui/notifications/tool-result')consume(m.params);
+ // Ignore unsolicited tool results: only this panel's correlated requests update it.
 });
 async function initialize(){
  await request('ui/initialize',{appInfo:{name:'NestNyx connections',version:'1.0.0'},
@@ -314,13 +315,6 @@ function show(text,error=false){status.textContent=text;status.className=error?'
 function unwrap(response){
  if(response?.isError)throw new Error(response.content?.[0]?.text||'Operation failed');
  return response?.structuredContent?.result || response?.structuredContent || response?.result || null;
-}
-function consume(response){
- try{
-  const data=unwrap(response);
-  if(data && Array.isArray(data.connections))render(data.connections);
-  if(data && Array.isArray(data.remotes))renderRclone(data);
- }catch(e){show(e.message,true);}
 }
 async function call(name,args){
  await ready;
@@ -442,6 +436,7 @@ async function refreshRclone(){
 let tenantToolsAvailable=false;
 let liveMegaWritesAvailable=megaMutationEnabled;
 let selectedTenantAccount='';
+let verifiedSessionIdentity=null;
 async function refreshSessionIdentity(){
  try{
    const identity=await call('nyx_session_info',{});
@@ -449,6 +444,8 @@ async function refreshSessionIdentity(){
    const label=identity.email || identity.displayName ||
      (identity.provider+' · Account '+identity.accountHint);
    document.getElementById('nyx-session-user').textContent=label;
+   verifiedSessionIdentity={email:identity.email||'',accountHint:identity.accountHint||''};
+   document.getElementById('nyx-switch-account').disabled=!verifiedSessionIdentity.email && !verifiedSessionIdentity.accountHint;
    document.getElementById('nyx-session-account-state').textContent=
      (identity.email?'Verified Google login: ':'Google account reference: ')+
      (identity.email||identity.accountHint)+' · This login owns the connections below';
@@ -476,6 +473,8 @@ async function refreshSessionIdentity(){
    liveMegaWritesAvailable=identity.storageWriteAvailable===true;
  }catch{
    document.getElementById('nyx-session-user').textContent='Authenticated session';
+   verifiedSessionIdentity=null;
+   document.getElementById('nyx-switch-account').disabled=true;
    document.getElementById('nyx-session-account-state').textContent=
      'Google login information unavailable; this view remains owner-scoped';
    document.getElementById('nyx-session-reference').textContent=
@@ -1152,6 +1151,22 @@ async function sendPanelRequest(prompt){
  const result=await request('ui/message',{role:'user',content:[{type:'text',text:prompt}]},5000);
  if(result?.isError)throw Error('Host refused the request');
 }
+const switchAccountButton=document.getElementById('nyx-switch-account');
+const panelAppLabel=${JSON.stringify(connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro')};
+async function requestAccountSwitch(){
+ if(!verifiedSessionIdentity)return show('Verify the current login before switching.',true);
+ if(switchAccountButton.disabled)return;
+ switchAccountButton.disabled=true;
+ const reference=verifiedSessionIdentity.email || ('account reference '+verifiedSessionIdentity.accountHint);
+ const prompt='Open a fresh WORKING '+panelAppLabel+' Connections panel under a different already-connected OAuth login than '+reference+'. If exactly one other linked login exists, use it; otherwise ask me to choose. Use the actual host-selected account link, verify its session identity, and only then open its panel. Do not use the combined read-only viewer, reconnect, copy credentials, modify grants, or perform any writes.';
+ try{
+   await sendPanelRequest(prompt);
+   show('Requested another authenticated working panel. This panel still belongs to your current login.');
+ }catch{
+   show('Could not request the account switch here. Select the other connected login in ChatGPT and reopen '+panelAppLabel+' Connections.',true);
+ }finally{switchAccountButton.disabled=!verifiedSessionIdentity;}
+}
+switchAccountButton.addEventListener('click',requestAccountSwitch);
 async function openLinkedGoogleAccounts(){
  const prompt='Open the read-only NestNyxDev Connections viewer for both of my linked Google accounts. Call nyx_account_view_snapshot under each account separately, then call nyx_accounts_view with those signed snapshots. Do not change any connection or permission.';
  try{
@@ -1243,15 +1258,15 @@ ready.then(()=>{
 // The sidebar/home launcher receives its own resource title, not a duplicate tab.
 // Both views keep exactly the same authenticated owner-scoped RPC behaviour.
 export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
-  .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyx Dev · Home' : 'NestNyx Pro · Home')+'</title>')
+  .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyxDev · Home' : 'NestNyxPro · Home')+'</title>')
   .replace('<span class="muted">Connections</span>', '<span class="muted">Home</span>');
 
 /** Serve optional controls only in the authenticated staging owner's resource. */
 export function ownerConnectionsResources(fullVmPanel: boolean) {
   const panelHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_PANEL_HTML :
-    CONNECTIONS_PANEL_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_PANEL_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'').replace(vmAddChoice,'');
   const homeHtml = fullVmPanel || !vmPairingEnabled ? CONNECTIONS_HOME_HTML :
-    CONNECTIONS_HOME_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'');
+    CONNECTIONS_HOME_HTML.replace(vmAddChoice,'').replace(VM_PAIRING_PANEL_HTML,'').replace(VM_PAIRING_PANEL_SCRIPT,'').replace(vmAddChoice,'');
   return {
     CONNECTIONS_PANEL_URI:fullVmPanel ? CONNECTIONS_PANEL_URI : legacyConnectionsPanelUri,
     CONNECTIONS_PANEL_HTML:panelHtml,
