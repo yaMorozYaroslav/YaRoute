@@ -24,7 +24,7 @@ function harness(identity,send){
 }
 test('switch requests a new working panel for another authenticated login',async()=>{
  const prompts=[];
- const h=harness({email:'owner@example.invalid'},async arg=>prompts.push(arg.prompt));
+ const h=harness({email:'owner@example.com'},async arg=>prompts.push(arg.prompt));
  await h.get('nyx-switch-account').click();
  assert.equal(prompts.length,1);
  assert.match(prompts[0],/fresh WORKING NestNyxDev Connections panel/);
@@ -47,7 +47,7 @@ test('host failure does not report a switch',async()=>{
 });
 test('read-only comparison is separate from working switch',async()=>{
  const prompts=[];
- const h=harness({email:'owner@example.invalid'},async arg=>prompts.push(arg.prompt));
+ const h=harness({email:'owner@example.com'},async arg=>prompts.push(arg.prompt));
  await h.get('nyx-view-accounts').click();
  assert.match(prompts[0],/read-only combined account viewer/);
  assert.match(prompts[0],/No account switch/);
