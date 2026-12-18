@@ -47,6 +47,12 @@ test('each pairing independently gates diagnostics, workspace jobs and sudo appr
    assert.equal(await admin.workerCapability(pair.id,token,true),sudo);
    assert.equal(await admin.canInspect(owner,pair.id),sudo);
    assert.equal(await admin.canInspect(other,pair.id),false);
+   assert.equal(await admin.prepare(owner,pair.id,'start_docker_service'),null);
+   if(sudo){
+    assert.equal((await admin.claim(pair.id,token,true))?.job,null);
+    assert.equal((await admin.saveAlias(other,pair.id,'start-docker','docker.service')),null);
+    assert.equal((await admin.saveAlias(owner,pair.id,'start-docker','docker.service'))?.status,'saved');
+   }
    const approvedAction=await admin.prepare(owner,pair.id,'start_docker_service');
    assert.equal(approvedAction?.status??null,sudo?'awaiting_approval':null);
    if (approvedAction) assert.equal((await admin.claim(pair.id,token,true))?.job,null);

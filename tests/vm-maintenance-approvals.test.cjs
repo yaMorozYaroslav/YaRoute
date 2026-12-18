@@ -181,7 +181,15 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     const dockerPrepare=(user,pair)=>checked(user,'nyx_vm_prepare_docker_start',{expectedPairingId:pair.id});
     assert.ok(!(await tools(alice)).some(tool=>tool.name==='nyx_vm_prepare_docker_start'));
     maintenance.dockerStartEnabled=true;
-    const docker=await dockerPrepare(alice,a);
+    await claim(a,null,{dockerStartReady:true});
+    assert.equal((await dockerPrepare(alice,a)).status,'unavailable','advertised is not authorized by owner yet');
+    const addDocker=(token)=>checked(token,'nyx_vm_save_owner_action_alias',
+      {expectedPairingId:a.id,name:'start-docker',unit:'docker.service'});
+    assert.equal((await addDocker(bob)).status,'unavailable');
+    assert.equal((await addDocker(alice)).status,'saved');
+    assert.equal((await addDocker(alice)).status,'saved');
+    await claim(a,null,{dockerStartReady:true}); // adding never queues a run
+    const docker=await checked(alice,'nyx_vm_prepare_owner_action',{expectedPairingId:a.id,name:'start-docker'});
     assert.equal(docker.operation,'start_docker_service');
     assert.equal(docker.status,'awaiting_approval');
     assert.equal((await prepare(alice,a)).status,'unavailable');
@@ -200,7 +208,7 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.equal((await read(alice,docker.id)).operation,'start_docker_service');
     assert.equal((await read(alice,docker.id)).status,'complete');
 
-    assert.ok(!(await tools(alice)).some(tool=>tool.name==='nyx_vm_list_owner_actions'));
+    assert.ok((await tools(alice)).some(tool=>tool.name==='nyx_vm_list_owner_actions'));
     maintenance.namedStartEnabled=true;
     const action={name:'start-my-runtime',unit:'containerd.service',manifestDigest:'a'.repeat(64)};
     const inventoryFor=(user,pair)=>checked(user,'nyx_vm_list_owner_actions',{expectedPairingId:pair.id});
@@ -213,7 +221,10 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.deepEqual((await inventoryFor(alice,a)).actions,[action]);
     assert.deepEqual((await inventoryFor(bob,a)).actions,[]);
     assert.equal((await propose(bob,a,action.name)).status,'unavailable');
-    const ownerStart=await propose(alice,a,action.name);
+    assert.equal((await propose(alice,a,action.name)).status,'unavailable');
+    assert.equal((await checked(alice,'nyx_vm_save_owner_action_alias',
+      {expectedPairingId:a.id,name:'wake-runtime',unit:action.unit})).status,'saved');
+    const ownerStart=await propose(alice,a,'wake-runtime');
     assert.equal(ownerStart.operation,'start_named_service');
     assert.deepEqual(ownerStart.action,action);
     assert.equal((await decide(alice,'approve',ownerStart,a)).status,'awaiting_approval');
@@ -239,7 +250,7 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     assert.equal((await save(alice,{...saveArgs,name:action.name})).status,'unavailable');
     assert.equal((await save(alice)).status,'saved');
     assert.equal((await save(alice)).status,'saved'); // idempotent exact save
-    assert.deepEqual((await inventoryFor(alice,a)).savedActions,[{
+    assert.deepEqual((await inventoryFor(alice,a)).savedActions.filter(x=>x.name===aliasName),[{
       name:aliasName,unit:action.unit,registeredName:action.name,available:true,
     }]);
     assert.deepEqual((await inventoryFor(bob,a)).savedActions,[]);
@@ -250,7 +261,7 @@ test('staged two-owner approvals: negotiated worker, exact pair, single use, rec
     await claim(a,null,{ownerActions:[action]}); // still no executable job
     assert.equal((await decide(alice,'deny',aliasRequest,a)).status,'denied');
     await claim(a,null,{ownerActions:[{...action,manifestDigest:'c'.repeat(64)}]});
-    assert.equal((await inventoryFor(alice,a)).savedActions[0].available,false);
+    assert.equal((await inventoryFor(alice,a)).savedActions.find(x=>x.name===aliasName).available,false);
     assert.equal((await propose(alice,a,aliasName)).status,'unavailable'); // no silent rebinding
 
     const replacementRequest=await prepare(alice,a);

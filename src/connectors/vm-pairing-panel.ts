@@ -69,7 +69,7 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
         <button id="nyx-vm-maintenance-prepare" type="button">Prepare inspection</button>
         <button id="nyx-vm-maintenance-refresh" type="button">Refresh inspection status</button>
         <span id="nyx-vm-maintenance-decide" hidden>
-          <label id="nyx-vm-maintenance-proof-line" hidden>One-time owner proof (not your signing key)
+          <label id="nyx-vm-maintenance-proof-line" hidden><span id="nyx-vm-maintenance-proof-label">One-time owner proof (not your signing key)</span>
             <input id="nyx-vm-maintenance-proof" type="password" maxlength="64" autocomplete="off" spellcheck="false">
           </label>
           <button id="nyx-vm-maintenance-approve" type="button" aria-describedby="nyx-vm-maintenance-review">Approve this inspection</button>
@@ -80,11 +80,19 @@ export const VM_PAIRING_PANEL_HTML = String.raw`
     </section>
     <section id="nyx-vm-action-aliases" hidden aria-labelledby="nyx-vm-action-aliases-heading">
       <h3 id="nyx-vm-action-aliases-heading">Admin actions</h3>
-      <p>Save a name for a service start your VM owner already enabled. Saving runs nothing; every use still needs separate approval.</p>
+      <p>Add a supported action once, then approve each run separately. Adding an action does not run it.</p>
+      <label id="nyx-vm-action-add-code-line" hidden style="display:none">Fresh authenticator code
+        <input id="nyx-vm-action-add-code" type="password" maxlength="6" inputmode="numeric" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row">
+        <button id="nyx-vm-action-add-docker" type="button">Add Docker start</button>
+        <button id="nyx-vm-action-add-containerd" type="button">Add containerd start</button>
+      </div>
+      <p class="muted">Service starts run only if the service is stopped. Your VM must support the action.</p>
       <form id="nyx-vm-action-alias-form" autocomplete="off">
         <label>Paste action <input id="nyx-vm-action-alias-input" type="text" maxlength="96" required spellcheck="false"
           autocomplete="off" placeholder="start-runtime: start containerd.service if stopped"></label>
-        <button id="nyx-vm-action-alias-save" type="submit">Save action</button>
+        <button id="nyx-vm-action-alias-save" type="submit">Add action</button>
       </form>
       <button id="nyx-vm-action-alias-refresh" type="button">List saved actions</button>
       <p id="nyx-vm-action-alias-status" role="status" aria-live="polite"></p>
@@ -175,11 +183,16 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
  function renderAliases(){
   const available=aliasesAvailable();
   vmField('action-aliases').hidden=!available;
-  for(const key of ['action-alias-input','action-alias-save','action-alias-refresh'])
+  const codeLine=vmField('action-add-code-line');
+  codeLine.hidden=!available||current?.adminTotpRequired!==true;
+  if(codeLine.style)codeLine.style.display=codeLine.hidden?'none':'inline-flex';
+  vmField('action-add-code').disabled=busy||codeLine.hidden;
+  for(const key of ['action-alias-input','action-alias-save','action-alias-refresh','action-add-docker','action-add-containerd'])
    vmField(key).disabled=busy||!available;
  }
  function resetAliases(){
   vmField('action-alias-input').value='';
+  vmField('action-add-code').value='';
   vmField('action-alias-status').textContent='';
   vmField('action-alias-list').textContent='';
   vmField('action-alias-list').hidden=true;
@@ -200,6 +213,31 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   vmField('action-alias-list').hidden=true;
   vmField('action-alias-status').textContent='Could not confirm the response. List saved actions before trying again.';
  }
+ function addAction(name,unit){
+  if(busy||!aliasesAvailable())return;
+  const expectedPairingId=current.id;
+  const code=vmField('action-add-code');
+  const otp=current.adminTotpRequired===true ? code.value.trim() : undefined;
+  if(otp!==undefined&&!/^[0-9]{6}$/.test(otp)){
+   vmField('action-alias-status').textContent='Enter a fresh six-digit code to add '+unit+'.';
+   return;
+  }
+  code.value='';
+  return operate(async()=>{
+   const result=await call('nyx_vm_save_owner_action_alias',{expectedPairingId,name,unit,...(otp?{otp}:{})});
+   if(!aliasesAvailable()||current.id!==expectedPairingId||result?.pairingId!==expectedPairingId)throw new Error('Pairing changed');
+   if(result.status==='unavailable'){
+    vmField('action-alias-status').textContent='Not added. Check the code, VM support, and action name before trying again.';
+    return;
+   }
+   if(result.status!=='saved'||result.name!==name||result.unit!==unit)throw new Error('Unexpected save response');
+   vmField('action-alias-input').value='';
+   vmField('action-alias-status').textContent='Added '+name+' for '+unit+'. Nothing ran.';
+   await listAliases(expectedPairingId);
+  },aliasError);
+ }
+ vmField('action-add-docker').addEventListener('click',()=>addAction('start-docker','docker.service'));
+ vmField('action-add-containerd').addEventListener('click',()=>addAction('start-containerd','containerd.service'));
  vmField('action-alias-form').addEventListener('submit',event=>{
   event.preventDefault();
   if(busy||!aliasesAvailable())return;
@@ -209,19 +247,7 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    vmField('action-alias-status').textContent='Use: name: start docker.service if stopped. Shell commands are not accepted.';
    return;
   }
-  const expectedPairingId=current.id,name=m[1],unit=m[2];
-  return operate(async()=>{
-   const result=await call('nyx_vm_save_owner_action_alias',{expectedPairingId,name,unit});
-   if(!aliasesAvailable()||current.id!==expectedPairingId||result?.pairingId!==expectedPairingId)throw new Error('Pairing changed');
-   if(result.status==='unavailable'){
-    vmField('action-alias-status').textContent='Not saved. This VM must already allow that service start, and the name must be new or an exact match.';
-    return;
-   }
-   if(result.status!=='saved'||result.name!==name||result.unit!==unit)throw new Error('Unexpected save response');
-   input.value='';
-   vmField('action-alias-status').textContent='Saved '+name+' for '+unit+'. Nothing ran.';
-   await listAliases(expectedPairingId);
-  },aliasError);
+  return addAction(m[1],m[2]);
  });
  vmField('action-alias-refresh').addEventListener('click',()=>{
   if(busy||!aliasesAvailable())return;
@@ -245,7 +271,11 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
   const needsProof=isDocker||isNamed;
   mField('operation').textContent=isNamed?'Owner action '+entry.action.name+': start '+entry.action.unit+' only if inactive or failed; verify state':isDocker?'Start docker.service only if inactive or failed; verify state':'inspect_worker_service';
   mField('manifest').textContent=isNamed?'Manifest SHA-256: '+entry.action.manifestDigest:'';
-  mField('signed-expiry').textContent=needsProof?'Approval to sign expires at '+entry.expiresAt:'';
+  const useCode=needsProof&&current?.adminTotpRequired===true;
+  mField('signed-expiry').textContent=needsProof?'Approval expires at '+entry.expiresAt:'';
+  mField('proof-label').textContent=useCode?'Fresh authenticator code':'One-time owner proof (not your signing key)';
+  mField('proof').maxLength=useCode?6:64;
+  mField('proof').inputMode=useCode?'numeric':'text';
   mField('proof-line').hidden=!needsProof||!canDecide;
   mField('approve').textContent=isNamed?'Approve this owner action once':isDocker?'Approve Docker start once':'Approve this inspection';
   mField('label').textContent=entry?current.label:'';
@@ -316,17 +346,26 @@ export const VM_PAIRING_PANEL_SCRIPT = String.raw`
    const entry=exactInspection();
    if(busy||inspectionFault||!inspectionCanDecide(entry)){renderInspection();return;}
    const {id,pairingId:expectedPairingId}=entry;
-   let proof;
+   let proof,otp;
    if(decision==='approve'&&['start_docker_service','start_named_service'].includes(entry.operation)){
-    proof=mField('proof').value.trim();
-    if(!/^[a-f0-9]{64}$/.test(proof)){
-     mField('status').textContent='Enter the one-time proof for this exact request.';
-     return;
+    const value=mField('proof').value.trim();
+    if(current.adminTotpRequired===true){
+     if(!/^[0-9]{6}$/.test(value)){
+      mField('status').textContent='Enter a fresh six-digit code for this exact request.';
+      return;
+     }
+     otp=value;
+    }else{
+     if(!/^[a-f0-9]{64}$/.test(value)){
+      mField('status').textContent='Enter the one-time proof for this exact request.';
+      return;
+     }
+     proof=value;
     }
    }
    mField('proof').value='';
    return operate(async()=>acceptInspection(await call('nyx_vm_maintenance_'+decision,
-    {id,expectedPairingId,...(proof?{proof}:{})}),expectedPairingId,id),failInspection);
+    {id,expectedPairingId,...(otp?{otp}:proof?{proof}:{})}),expectedPairingId,id),failInspection);
   });
  }
 

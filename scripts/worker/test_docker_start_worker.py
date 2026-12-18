@@ -116,3 +116,23 @@ class DockerStartTests(unittest.TestCase):
         path.write_text('{"version":1,"starts":{"x":"docker.service"}}')
         path.chmod(0o644)
         self.assertEqual(worker.owner_action_catalog(), [])
+
+    def test_authenticator_delegate_bound_to_exact_docker_request(self):
+        delegate = os.urandom(32)
+        key_path = worker.STATE / "docker-totp-delegate-key"
+        key_path.write_text(delegate.hex() + "\n")
+        key_path.chmod(0o600)
+        raw = f"nestnyx-dev/admin/totp/v1\nstart_docker_service\n{self.pair}\n{self.job['id']}\n{self.job['expiresAt']}\n"
+        job = dict(self.job, proof=hmac.new(delegate,raw.encode("ascii"),hashlib.sha256).hexdigest())
+        with patch.object(worker, "service_state", return_value={"activeState":"active","subState":"running"}) as state, \
+             patch.object(worker.subprocess, "run") as run:
+            with self.assertRaises(worker.WorkerError):
+                worker.start_docker_service(dict(job,id=str(uuid4())), self.pair)
+            with self.assertRaises(worker.WorkerError):
+                worker.start_docker_service(job,str(uuid4()))
+            state.assert_not_called()
+            self.assertEqual(worker.start_docker_service(job,self.pair)["activeState"],"active")
+            with self.assertRaises(worker.WorkerError):
+                worker.start_docker_service(job,self.pair)
+            state.assert_called_once_with(job["id"],"docker.service")
+            run.assert_not_called()
