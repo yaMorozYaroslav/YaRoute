@@ -62,7 +62,10 @@ test('Dev and Pro MCP Apps Home and Connections embed valid JavaScript',()=>{
 test('the linked-user button sends a read-only request to the MCP app host', async()=>{
   const html=load('public').CONNECTIONS_PANEL_HTML;
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const functionText=script.match(/async function sendPanelRequest\(prompt\)\{[\s\S]*?\n\}\nasync function openLinkedGoogleAccounts\(\)\{[\s\S]*?\n\}/)[0];
+  const send=script.match(/async function sendPanelRequest\(prompt\)\{[\s\S]*?\n\}/);
+  const view=script.match(/async function openLinkedGoogleAccounts\(\)\{[\s\S]*?\n\}/);
+  assert.ok(send && view,'both isolated host request functions must exist');
+  const functionText=send[0]+'\n'+view[0];
   const messages=[], statuses=[];
   const request=async(method,params)=>{messages.push([method,params]);return {};};
   const context={ready:Promise.resolve(),request,show:(...args)=>statuses.push(args)};
