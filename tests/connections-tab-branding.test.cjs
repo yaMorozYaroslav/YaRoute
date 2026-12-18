@@ -64,19 +64,19 @@ test('blue Dev pilot and purple private Pro get distinct branded MCP Apps resour
 test('Connections UI selects an authenticated owner-scoped account without switching the ChatGPT principal',()=>{
  const dev=view('public','NestNyx','https://dev-nest-nyx-0df80c227630.herokuapp.com');
  const html=dev.connectionsHtml;
- assert.match(html,/id="nyx-account-select"/);
- assert.match(html,/id="nyx-active-identity"/);
- assert.match(html,/id="nyx-google-shortcut"/);
- assert.match(html,/function updateAccountSelector\(connections\)/);
+ assert.doesNotMatch(html,/nyx-account-select/);
+ assert.doesNotMatch(html,/nyx-active-identity/);
+ assert.doesNotMatch(html,/nyx-google-shortcut/);
+ assert.match(html,/function reconcileSelectedStorage\(connections\)/);
  assert.match(html,/const active=connections\.filter\(/);
  assert.match(html,/item\.status==='active'/);
- assert.match(html,/Account selection never changes your authenticated NestNyx user/);
+ assert.match(html,/Account permissions remain isolated/);
  assert.match(html,/@media\(max-width:520px\)/);
  assert.match(html,/Google OAuth sign-in/);
  assert.doesNotMatch(html,/localStorage|sessionStorage|document\.cookie/);
 });
 
-test('signed-in account, storage switcher, CSS plus and truthful MEGA write-gating are shown',()=>{
+test('signed-in account, provider cards, CSS plus and truthful MEGA write-gating are shown',()=>{
  const dev=view('public','NestNyx','https://dev-nest-nyx-0df80c227630.herokuapp.com');
  const html=dev.connectionsHtml;
  assert.match(html,/id="nyx-session-user"/);
@@ -85,7 +85,7 @@ test('signed-in account, storage switcher, CSS plus and truthful MEGA write-gati
  assert.match(html,/call\('nyx_session_info',\{\}\)/);
  assert.match(html,/identity\.email \|\| identity\.displayName/);
  assert.match(html,/Reopen this panel under the intended connection/);
- assert.match(html,/This storage selector does not change the signed-in Google account/);
+ assert.match(html,/Use this account/);
  assert.match(html,/class="nyx-plus-mark"/);
  assert.match(html,/nyx-plus-mark::before/);
  assert.match(html,/border-radius:999px!important/);
@@ -149,7 +149,7 @@ test('combined account viewer is display-only and does not switch OAuth connecti
  assert.match(html,/Choose rclone\.conf/);
  assert.match(html,/function beginRcloneImportAll\(/);
  assert.match(html,/nyx_storage_connection_finish_import/);
- assert.match(html,/Storage connection within this Google login/);
+ assert.doesNotMatch(html,/Storage connection within this Google login/);
  assert.match(html,/nyx_account_view_snapshot/);
  assert.match(html,/nyx_accounts_view/);
  assert.match(html,/request\('ui\/message',\{role:'user'/);
