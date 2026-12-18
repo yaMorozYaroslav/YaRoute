@@ -58,3 +58,48 @@ test('Dev and Pro MCP Apps Home and Connections embed valid JavaScript',()=>{
     assert.notEqual(panel.CONNECTIONS_PANEL_URI,panel.CONNECTIONS_HOME_URI);
   }
 });
+
+test('the linked-user button sends a read-only request to the MCP app host', async()=>{
+  const html=load('public').CONNECTIONS_PANEL_HTML;
+  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const functionText=script.match(/async function sendPanelRequest\(prompt\)\{[\s\S]*?\n\}\nasync function openLinkedGoogleAccounts\(\)\{[\s\S]*?\n\}/)[0];
+  const messages=[], statuses=[];
+  const request=async(method,params)=>{messages.push([method,params]);return {};};
+  const context={ready:Promise.resolve(),request,show:(...args)=>statuses.push(args)};
+  await vm.runInNewContext(functionText+'\nopenLinkedGoogleAccounts();',context);
+  assert.equal(messages.length,1);
+  assert.equal(messages[0][0],'ui/message');
+  assert.equal(messages[0][1].role,'user');
+  assert.equal(messages[0][1].content[0].type,'text');
+  assert.match(messages[0][1].content[0].text,/under each account separately/);
+  assert.match(messages[0][1].content[0].text,/Do not change any connection/);
+  assert.match(statuses[0][0],/signed-in account is unchanged/);
+  context.request=async()=>({isError:true});
+  await vm.runInNewContext(functionText+'\nopenLinkedGoogleAccounts();',context);
+  assert.match(statuses[1][0],/Ask in chat/);
+  assert.equal(statuses[1][1],true);
+  assert.doesNotMatch(load('private').CONNECTIONS_PANEL_HTML,/<button[^>]+id="nyx-view-google-accounts"/);
+});
+
+test('opening another login requests an exact already-connected profile without changing this panel',async()=>{
+  const script=load('public').CONNECTIONS_PANEL_HTML.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const wiring=script.slice(script.indexOf("document.getElementById('nyx-open-linked-login').addEventListener"),
+    script.indexOf("document.getElementById('nyx-account-select').addEventListener"));
+  const email={value:'first@example.com'};
+  const prompts=[], statuses=[];
+  let submit;
+  const form={addEventListener:(event,fn)=>{assert.equal(event,'submit');submit=fn;}};
+  vm.runInNewContext(wiring,{document:{getElementById:id=>id==='nyx-open-linked-login'?form:email},
+    sendPanelRequest:async prompt=>prompts.push(prompt),show:(...args)=>statuses.push(args)});
+  await submit({preventDefault(){}});
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0],/fresh NestNyxDev Connections panel/);
+  assert.match(prompts[0],/first@example\.com/);
+  assert.match(prompts[0],/verified profile email matches exactly/);
+  assert.match(prompts[0],/do not use another account/);
+  assert.match(statuses[0][0],/Check the signed-in email/);
+  email.value='not an email';
+  await submit({preventDefault(){}});
+  assert.equal(prompts.length,1);
+  assert.equal(statuses[1][1],true);
+});

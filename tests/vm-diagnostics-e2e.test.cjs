@@ -8,6 +8,7 @@ const jwt = require('jsonwebtoken');
 const { VmPairings } = require('../dist/connectors/vm-pairings');
 const { VmStagingAccess } = require('../dist/connectors/vm-staging-access');
 const { VmPairingsService } = require('../dist/connectors/vm-pairings.service');
+const { ConnectorsService } = require('../dist/connectors/connectors.service');
 const { VmPairingsController } = require('../dist/connectors/vm-pairings.controller');
 const { VmDiagnosticJobs } = require('../dist/connectors/vm-diagnostic-jobs');
 const { McpAuthService } = require('../dist/mcp/mcp-auth.service');
@@ -44,7 +45,7 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
   const service = {enabled:()=>access.enabled,enabledFor:owner=>access.permits(owner),
     diagnosticsEnabled:()=>on,maintenanceEnabled:()=>false,vmPairings:()=>pairs,vmDiagnostics:()=>jobs};
   const mcp = new McpService(...Reflect.getMetadata('design:paramtypes',McpService)
-    .map(type=>type===VmPairingsService ? service : undefined));
+    .map(type=>type===VmPairingsService ? service : type===ConnectorsService ? {list:async()=>[]} : undefined));
   let app;
   try {
     await pairs.initialize();
@@ -96,12 +97,27 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
     }
     const panel='ui://nestnyx/dev/connections/';
     const readPanel=async (token,version)=>rpcBody(await rpc(token,'resources/read',{uri:panel+version+'.html'}));
-    assert.match((await readPanel(alice,'v17')).result.contents[0].text,/id="nyx-vm-pairing"/);
-    assert.doesNotMatch((await readPanel(third,'v16')).result.contents[0].text,/id="nyx-vm-pairing"/);
-    assert.ok((await readPanel(third,'v17')).error);
+    for (const version of ['v18','v17','v16','v15']) {
+      const owned=await readPanel(alice,version);
+      assert.match(owned.result.contents[0].text,/id="nyx-vm-pairing"/);
+      assert.match(owned.result.contents[0].text,/data-open="nyx-vm-pairing"/);
+      assert.equal(owned.result.contents[0].uri,panel+version+'.html');
+    }
+    for (const version of ['v16','v15']) {
+      assert.doesNotMatch((await readPanel(third,version)).result.contents[0].text,
+        /(?:id|data-open)="nyx-vm-pairing"/);
+    }
+    for (const version of ['v18','v17']) assert.ok((await readPanel(third,version)).error);
+    const availability=async (token,name='nyx_connections_home')=>(await checked(token,name)).vmPairingPreview;
+    for (const name of ['nyx_connections_home','nyx_connections_panel']) {
+      assert.deepEqual(await availability(alice,name),{available:true,hostnameDiagnosticEnabled:false,panelRevision:18});
+      assert.deepEqual(await availability(third,name),{available:false,hostnameDiagnosticEnabled:false,panelRevision:16});
+    }
     assert.equal((await worker(priorPending.id,'enroll',removedProof,{workerCredentialDigest:sha(secret())})).status,401);
     assert.equal((await worker(randomUUID(),'claim',secret())).status,404);
     on=true;
+    assert.deepEqual(await availability(bob),{available:true,hostnameDiagnosticEnabled:true,panelRevision:18});
+    assert.deepEqual(await availability(third),{available:false,hostnameDiagnosticEnabled:false,panelRevision:16});
     const now=await names(bob);
     assert.ok(now.includes('nyx_vm_hostname_request'));
     assert.ok(!(await names(third)).includes('nyx_vm_hostname_request'));
@@ -169,6 +185,8 @@ test('staged VM diagnostics: signed MCP accounts → exact VM claim → private 
     pairs=new VmPairings(postgres,access,true);
     jobs=new VmDiagnosticJobs(postgres,access);
     assert.ok(!(await names(bob)).some(name=>name.startsWith('nyx_vm_')));
+    assert.deepEqual(await availability(bob),{available:false,hostnameDiagnosticEnabled:false,panelRevision:16});
+    assert.ok((await readPanel(bob,'v17')).error);
     assert.equal((await worker(replacement.id,'heartbeat',replacement.credential,{offlineSelfTestPassed:true})).status,401);
     assert.equal((await worker(replacement.id,'claim',replacement.credential)).status,401);
     assert.equal((await worker(replacement.id,'complete',replacement.credential,{...receipt,id:staleJob})).status,401);
