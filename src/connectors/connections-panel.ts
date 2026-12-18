@@ -60,14 +60,18 @@ fieldset{border:1px solid #8885;border-radius:7px;margin:7px 0}
 .capabilities{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:5px}
 .controls{display:flex;flex-wrap:wrap;gap:7px}
 
-#nyx-quick{display:flex;gap:12px;align-items:center;margin-bottom:12px;padding:12px;border:1px solid #92929255;border-radius:14px}
+#nyx-quick{position:relative;display:flex;gap:12px;align-items:center;margin-bottom:12px;padding:12px;border:1px solid #92929255;border-radius:14px}
 #nyx-quick .spacer{flex:1}#nyx-quick .brand{font-size:17px;font-weight:700}
 #nyx-add{background:#087e52;color:white;border:1px solid #087e52;border-radius:12px;width:42px;height:42px;font-size:26px;display:flex;align-items:center;justify-content:center;line-height:1}
 #nyx-add:hover{background:#066841}
 #nyx-add-menu[hidden],#new-github-container[hidden],#nyx-private-read-controls[hidden]{display:none}
-#nyx-provider-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
-#nyx-provider-choices button{text-align:left;padding:11px}
-#nyx-provider-choices small{display:block;font-weight:400;opacity:.7}
+#nyx-add-menu{position:absolute;right:10px;top:calc(100% + 6px);z-index:20;width:min(280px,calc(100% - 20px));box-sizing:border-box;padding:6px;border:1px solid var(--nyx-border);border-radius:14px;background:Canvas;color:CanvasText;box-shadow:0 12px 32px #0004}
+#nyx-provider-choices{display:flex;flex-direction:column;gap:3px}
+#nyx-provider-choices button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:transparent;font-weight:600}
+#nyx-provider-choices button[hidden]{display:none}
+#nyx-provider-choices button:hover,#nyx-provider-choices button:focus-visible{background:color-mix(in srgb,var(--nyx-accent) 15%,Canvas)}
+#nyx-provider-choices small{display:block;font-size:12px;font-weight:400;opacity:.7}
+.nyx-provider-group,#nyx-import-banner{scroll-margin-top:12px}
 .nyx-provider-group{border:1px solid #92929255;border-radius:12px;margin:9px 0}
 .nyx-provider-group>summary{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;font-weight:700;list-style:none}
 .nyx-provider-group>summary::-webkit-details-marker{display:none}
@@ -135,50 +139,22 @@ body{max-width:900px;padding:clamp(10px,2.8vw,22px);line-height:1.45}
 .nyx-provider-list .nyx-connection-detail{opacity:.76;font-size:12px;overflow-wrap:anywhere}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--nyx-accent);outline-offset:2px}
 @media(max-width:520px){#nyx-account-bar{grid-template-columns:1fr}#nyx-quick>.muted{display:none}}
-.worker-workspace{background:#101821;color:#edf5fb;border-color:#344456;padding:16px}
-.worker-header,.worker-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.worker-header{justify-content:space-between;margin-bottom:12px}
-.worker-header h2{margin:0}
-.worker-badge{background:#332a1a;color:#ffdd9c;border:1px solid #6b5229;border-radius:6px;padding:3px 8px;font-size:12px}
-.worker-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.worker-block{background:#172331;border:1px solid #344456;border-radius:8px;min-width:0;overflow:hidden}
-.worker-block h3{margin:0;padding:10px 12px;border-bottom:1px solid #344456;font-size:13px}
-.worker-editor,.worker-console{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:145px;margin:0;padding:12px;border:0;border-radius:0;background:#0d141c;color:#edf5fb;font:13px/1.6 ui-monospace,monospace}
-.worker-editor{resize:vertical}
-.worker-console{white-space:pre-wrap;overflow-wrap:anywhere;color:#bacbd8}
-.worker-actions{margin-top:12px}
-.worker-actions button{background:#243647;border-color:#52677b}
-.worker-actions button:disabled{cursor:default}
-.worker-meta{margin:8px 0 0;color:#bacbd8;font-size:12px}
-@media(max-width:620px){.worker-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
 <div id="nyx-quick">
 <strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyxDev' : '🟣 NestNyxPro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
 <button id="nyx-add" type="button" title="Add a connection" aria-label="Add a connection" aria-expanded="false" aria-controls="nyx-add-menu"><span class="nyx-plus-mark" aria-hidden="true"></span></button>
+<div id="nyx-add-menu" hidden aria-label="Connection providers">
+<div id="nyx-provider-choices" role="group" aria-label="Choose a provider">
+<button type="button" data-open="nyx-google-group" ${publicMegaOnly ? 'hidden' : ''}>🌈 Google Drive<small>Connect your own Google Drive</small></button>
+<button type="button" data-open="nyx-mega-group">🗄️ MEGA<small>Connect your own MEGA account</small></button>
+<button type="button" data-open="nyx-rclone-group" ${publicTenantStorage ? 'hidden' : ''}>🧰 Existing Rclone<small>View private configuration metadata</small></button>
+<button type="button" id="nyx-import-all" data-open="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
+<button type="button" data-open="nyx-github-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
+${vmPairingEnabled ? vmAddChoice : ''}
 </div>
-${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-cloud-worker-heading">
-<div class="worker-header">
-  <h2 id="nyx-cloud-worker-heading">Google Cloud VM</h2>
-  <span class="worker-badge">Session unavailable</span>
 </div>
-<div class="worker-grid">
-  <div class="worker-block">
-    <h3><label for="nyx-worker-script">Bash editor</label></h3>
-    <textarea id="nyx-worker-script" class="worker-editor" spellcheck="false" autocapitalize="off" autocomplete="off">hostname</textarea>
-  </div>
-  <div class="worker-block">
-    <h3>Console</h3>
-    <pre class="worker-console">Connect a worker session to see command output here.</pre>
-  </div>
 </div>
-<div class="worker-actions">
-  <button type="button" disabled aria-describedby="nyx-worker-session-note">Run in terminal</button>
-  <button id="nyx-worker-copy" type="button">Copy script</button>
-</div>
-<p class="worker-meta" id="nyx-worker-session-note">The Dev session bridge is pending. You can paste your script into your existing SSH session.</p>
-<p class="worker-meta" id="nyx-worker-copy-status" role="status" hidden></p>
-</section>` : ''}
 <div id="nyx-account-bar" aria-label="Current session and selected storage account">
  <div><div class="kicker">Current Google login for this panel</div>
  <div id="nyx-session-account-state" role="status" aria-live="polite">Identifying the OAuth connection…</div>
@@ -213,25 +189,15 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
  <button id="nyx-google-shortcut" type="button" ${publicMegaOnly ? 'disabled title="Google Drive is disabled in MEGA-only mode"' : ''}>Connect Google Drive</button>
  </div>
 </div>
+
+
+<header>
+<div class="warn">GitHub permissions and repository writes require explicit grants. No default-branch writes, workflow dispatch, credential editing, billing or infrastructure actions.</div></header>
+<h2>Connections</h2>
 <section id="nyx-import-banner" ${rcloneFileImportEnabled ? '' : 'hidden'} aria-label="Import local Rclone configuration">
  <div><strong>📂 Import all my Rclone remotes</strong><p class="muted">Choose one local rclone.conf file. NestNyx stages supported Google Drive and MEGA connections for the Google login shown above. No credentials go through ChatGPT messages.</p></div>
  <button id="nyx-import-launch" type="button">Choose rclone.conf</button>
 </section>
-<section id="nyx-add-menu" hidden aria-label="Add a connection">
-<h2>Add a connection</h2>
-<div id="nyx-provider-choices" role="group" aria-label="Choose a provider">
-<button type="button" data-open="nyx-google-group" ${publicMegaOnly ? 'hidden' : ''}>🌈 Google Drive<small>Connect your own Google Drive</small></button>
-<button type="button" data-open="nyx-mega-group">🗄️ MEGA<small>Connect your own MEGA account</small></button>
-<button type="button" data-open="nyx-rclone-group" ${publicTenantStorage ? 'hidden' : ''}>🧰 Existing Rclone<small>View private configuration metadata</small></button>
-<button type="button" id="nyx-import-all" ${rcloneFileImportEnabled ? '' : 'hidden'}>📂 Import Rclone file<small>Automatically connect all supported remotes</small></button>
-<button type="button" data-open="nyx-github-group" data-github="true">🐙 GitHub<small>Create a named GitHub connection</small></button>
-${vmPairingEnabled ? vmAddChoice : ''}
-</div>
-<p class="muted">${publicTenantStorage ? (publicMegaOnly ? (megaMutationEnabled ? 'Sign in with Google to NestNyx first. Your MEGA starts with listing access; you can separately request move/rename and delete-to-trash permissions and reauthorize credentials. Live writes require a disposable-file test.' : 'Sign in with Google to NestNyx first, then connect your own read-only MEGA account.') + ' The operator\'s private Rclone is inaccessible to public tenants.' : (megaMutationEnabled ? 'Connect your own Google Drive (read-only pilot) or MEGA (read-only initially, with separately gated move/trash permissions).' : 'Connect your own read-only Google Drive or MEGA storage.') + ' Other users and private legacy remotes remain inaccessible.') : 'Multi-user storage onboarding requires a separate isolated public deployment.'} Never enter credentials in ChatGPT.</p>
-</section>
-<header><p class="muted">Existing connections grouped by provider. Rclone configuration is not proof of connectivity.</p>
-<div class="warn">GitHub permissions and repository writes require explicit grants. No default-branch writes, workflow dispatch, credential editing, billing or infrastructure actions.</div></header>
-<h2>Existing connections</h2>
 ${vmPairingEnabled ? VM_PAIRING_PANEL_HTML : ''}
 <details class="nyx-provider-group" id="nyx-google-group"><summary>🌈 Google Drive <span class="nyx-provider-count" id="nyx-google-count">Loading</span></summary>
 <div class="nyx-provider-list"><div class="row" id="tenant-google-create" hidden><label>Name <input id="tenant-google-name" type="text" maxlength="80" placeholder="My Google Drive"></label><button type="button" id="tenant-google-add">Create Google connection</button></div><div id="tenant-google-list" aria-live="polite"></div><div id="nyx-google-list" ${publicTenantStorage ? 'hidden' : ''} aria-live="polite">Checking configured remotes…</div></div></details>
@@ -270,19 +236,6 @@ const root=document.getElementById('connection-list');
 const rcloneRoot=document.getElementById('rclone-list');
 const rcloneStatus=document.getElementById('rclone-status');
 const status=document.getElementById('message');
-document.getElementById('nyx-worker-copy')?.addEventListener('click',async()=>{
- const editor=document.getElementById('nyx-worker-script');
- const feedback=document.getElementById('nyx-worker-copy-status');
- feedback.hidden=false;
- try{
-  await navigator.clipboard.writeText(editor.value);
-  feedback.textContent='Script copied.';
- }catch{
-  editor.focus();
-  editor.select();
-  feedback.textContent='Script selected. Press Ctrl+C or Command+C to copy.';
- }
-});
 const remoteReadChecks=new Map();
 const pending=new Map();let rpcId=0,connecting;
 function request(method,params,timeoutMs){
@@ -1103,39 +1056,44 @@ async function refresh(){
 }
 const quickAdd=document.getElementById('nyx-add');
 const addMenu=document.getElementById('nyx-add-menu');
-quickAdd.addEventListener('click',()=>{
- addMenu.hidden=!addMenu.hidden;
- quickAdd.setAttribute('aria-expanded',String(!addMenu.hidden));
+function setAddMenu(open,restoreFocus=false){
+ addMenu.hidden=!open;
+ quickAdd.setAttribute('aria-expanded',String(open));
+ if(open)addMenu.querySelector('button:not([hidden]):not(:disabled)')?.focus();
+ else if(restoreFocus)quickAdd.focus();
+}
+quickAdd.addEventListener('click',()=>setAddMenu(addMenu.hidden));
+document.addEventListener('click',e=>{
+ if(!addMenu.hidden&&!addMenu.contains(e.target)&&!quickAdd.contains(e.target))setAddMenu(false);
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!addMenu.hidden){e.preventDefault();setAddMenu(false,true);}
 });
 function revealGitHubForm(){
  document.getElementById('nyx-github-group').open=true;
  document.getElementById('new-github-container').hidden=false;
- document.getElementById('new-name').focus();
+ document.getElementById('new-name').focus({preventScroll:true});
 }
 document.getElementById('nyx-add-github').addEventListener('click',revealGitHubForm);
 for(const choice of document.querySelectorAll('#nyx-provider-choices button[data-open]')){
  choice.addEventListener('click',()=>{
   const target=document.getElementById(choice.dataset.open);
-  if(target)target.open=true;
-  if(choice.dataset.open==='nyx-vm-pairing'){
-   // Open the existing section only; pairing still requires a separate form submission.
-   target?.querySelector('summary')?.focus();
+  setAddMenu(false);
+  if(!target||target.hidden){quickAdd.focus();return;}
+  if(target.tagName==='DETAILS')target.open=true;
+  const summary=target.querySelector('summary');
+  if(choice.dataset.open==='nyx-import-banner'){
+   document.getElementById('nyx-import-launch').focus({preventScroll:true});
   }else if(choice.dataset.github==='true'){
    revealGitHubForm();
-  }else if(choice.dataset.open==='nyx-rclone-group'){
-   show('Rclone credentials must be managed privately on the server. Inventory is read-only.');
-  }else{
+  }else if(choice.dataset.open==='nyx-google-group'||choice.dataset.open==='nyx-mega-group'){
    const label=choice.dataset.open==='nyx-google-group'?'google':'mega';
    if(tenantToolsAvailable){
     document.getElementById('tenant-'+label+'-create').hidden=(publicMegaOnly && label==='google');
-    document.getElementById('tenant-'+label+'-name').focus();
-    show('Create a separate '+label+' connection. Never enter credentials into ChatGPT.');
-   }else{
-    show('New Google Drive/MEGA authorization is not enabled on this deployment.');
-   }
-  }
-  addMenu.hidden=true;
-  quickAdd.setAttribute('aria-expanded','false');
+    document.getElementById('tenant-'+label+'-name').focus({preventScroll:true});
+   }else summary?.focus({preventScroll:true});
+  }else summary?.focus({preventScroll:true});
+  target.scrollIntoView({block:'start',behavior:'auto'});
  });
 }
 document.getElementById('nyx-add-google-login').addEventListener('click',()=>{
@@ -1221,7 +1179,6 @@ async function beginRcloneImportAll(){
  }catch(e){show(e.message||'Cannot begin batch import',true);}
  finally{controls.forEach(control=>{control.disabled=false;});}
 }
-document.getElementById('nyx-import-all').addEventListener('click',beginRcloneImportAll);
 document.getElementById('nyx-import-launch').addEventListener('click',beginRcloneImportAll);
 document.getElementById('rclone-refresh').addEventListener('click',()=>refreshRclone());
 for(const [provider,label] of [['google-drive','google'],['mega','mega']]){

@@ -93,7 +93,9 @@ test('green add menu is accessible and provider lists stay visible when closed',
  }
  assert.match(panel,/id="nyx-add"[^>]*aria-expanded="false"/);
  assert.match(panel,/id="nyx-add"[^>]*aria-controls="nyx-add-menu"/);
- assert.match(panel,/addMenu\.hidden=!addMenu\.hidden/);
+ assert.match(panel,/setAddMenu\(addMenu\.hidden\)/);
+ assert.match(panel,/addMenu\.hidden=!open/);
+ assert.match(panel,/quickAdd\.setAttribute\('aria-expanded',String\(open\)\)/);
  assert.ok(panel.indexOf('id="nyx-add-menu"')<panel.indexOf('id="nyx-google-group"'));
  assert.ok(panel.indexOf('id="nyx-google-group"')<panel.indexOf('id="nyx-github-group"'));
  assert.match(panel,/document\.getElementById\('nyx-github-count'\)\.textContent/);
@@ -118,10 +120,12 @@ test('both GitHub add controls reveal and focus only the dedicated local form',(
  const section=html.slice(html.indexOf("const quickAdd=document.getElementById"),html.indexOf("document.getElementById('nyx-add-google-login').addEventListener"));
  const nodes=new Map();
  function element(props={}){
-  return {open:false,hidden:true,focused:false,attrs:{},events:{},...props,
+  return {tagName:"DETAILS",open:false,hidden:false,focused:false,attrs:{},events:{},...props,
    setAttribute(key,value){this.attrs[key]=value;},
    addEventListener(event,fn){this.events[event]=fn;},
-   focus(){this.focused=true;}};
+   focus(){this.focused=true;},
+   querySelector(){return null;},
+   scrollIntoView(){this.scrolled=true;}};
  }
  function get(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);}
  const githubShortcut=element({dataset:{open:'nyx-github-group',github:'true'}});
@@ -129,7 +133,8 @@ test('both GitHub add controls reveal and focus only the dedicated local form',(
  const vmShortcut=element({dataset:{open:'nyx-vm-pairing'}});
  const vmSummary=element();
  get('nyx-vm-pairing').querySelector=name=>name==='summary'?vmSummary:null;
- vm.runInNewContext(section,{document:{getElementById:get,querySelectorAll:()=>[githubShortcut,megaShortcut,vmShortcut]},
+ get('nyx-add-menu').hidden=true;
+ vm.runInNewContext(section,{document:{getElementById:get,querySelectorAll:()=>[githubShortcut,megaShortcut,vmShortcut],addEventListener(){}},
   tenantToolsAvailable:false,show:()=>{}});
  for(const open of [()=>get('nyx-add-github').events.click(),()=>githubShortcut.events.click()]){
   get('nyx-github-group').open=false;
@@ -144,6 +149,7 @@ test('both GitHub add controls reveal and focus only the dedicated local form',(
  get('new-github-container').hidden=true;
  megaShortcut.events.click();
  assert.equal(get('nyx-mega-group').open,true);
+ assert.equal(get('nyx-mega-group').scrolled,true);
  assert.equal(get('new-github-container').hidden,true);
  vmShortcut.events.click();
  assert.equal(get('nyx-vm-pairing').open,true);
@@ -161,7 +167,11 @@ test('existing MEGA and Drive remotes use read-only private inventory, never cre
  assert.match(panel,/Write access: Not tested/);
  assert.match(panel,/Test connection/);
  assert.match(panel,/nyx_rclone_connection_test_read/);
- assert.match(panel,/New Google Drive\/MEGA authorization is not enabled on this deployment/);
+ assert.match(panel,/id="tenant-google-create" hidden/);
+ assert.match(panel,/id="tenant-mega-create" hidden/);
+ assert.match(panel,/let tenantToolsAvailable=false/);
+ assert.match(panel,/if\(tenantToolsAvailable\)\{/);
+ assert.match(panel,/if\(publicTenantStorage\)\{\s*refreshTenantStorage\(\);\s*if\(ownerLinkEnabled\)refreshOwnerLink\(\);\s*\}else refreshRclone\(\);/);
  assert.doesNotMatch(panel,/nyx_connection_create.{0,180}provider:.*mega/s);
  assert.doesNotMatch(panel,/type="password"/);
  assert.match(mcp,/provider:z\.literal\('github'\)/);
