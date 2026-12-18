@@ -17,8 +17,8 @@ const legacyConnectionsPanelUri = 'ui://nestnyx/' + connectionsKind + '/connecti
 const legacyConnectionsHomeUri = 'ui://nestnyx/' + connectionsKind + '/home/v16.html';
 export const CONNECTIONS_PANEL_URI = vmPairingEnabled ? legacyConnectionsPanelUri.replace('/v16.html','/v17.html') : legacyConnectionsPanelUri;
 export const CONNECTIONS_HOME_URI = vmPairingEnabled ? legacyConnectionsHomeUri.replace('/v16.html','/v17.html') : legacyConnectionsHomeUri;
-export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyx Dev · Connections' : '🟣 NestNyx Pro · Connections';
-export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyx Dev · Home' : '🏠 NestNyx Pro · Home';
+export const CONNECTIONS_PANEL_LABEL = connectionsIsDev ? '🔵 NestNyxDev · Connections' : '🟣 NestNyxPro · Connections';
+export const CONNECTIONS_HOME_LABEL = connectionsIsDev ? '🏠 NestNyxDev · Home' : '🏠 NestNyxPro · Home';
 // Public users connect only their own storage; never show the operator's
 // private Rclone inventory in the shared, authenticated tenant UI.
 const publicTenantStorage = process.env.NYX_DEPLOYMENT_MODE === 'public' &&
@@ -39,7 +39,7 @@ const iconMarkup = iconOrigin
 export const CONNECTIONS_PANEL_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${connectionsIsDev ? 'NestNyx Dev · Connections' : 'NestNyx Pro · Connections'}</title>
+<title>${connectionsIsDev ? 'NestNyxDev · Connections' : 'NestNyxPro · Connections'}</title>
 <style>
 :root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}
 body{margin:0;padding:18px;max-width:950px;color:var(--nyx-fg,inherit)}
@@ -154,7 +154,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 </style></head>
 <body>
 <div id="nyx-quick">
-<strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyx Dev' : '🟣 NestNyx Pro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
+<strong class="brand"><span class="nyx-logo" aria-hidden="true">${iconMarkup || "🌀"}</span> ${connectionsIsDev ? '🔵 NestNyxDev' : '🟣 NestNyxPro'}</strong><span class="muted">Connections</span><span class="spacer"></span>
 <button id="nyx-add" type="button" title="Add a connection" aria-label="Add a connection" aria-expanded="false" aria-controls="nyx-add-menu"><span class="nyx-plus-mark" aria-hidden="true"></span></button>
 </div>
 ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-cloud-worker-heading">
@@ -191,14 +191,14 @@ ${connectionsIsDev ? `<section class="worker-workspace" aria-labelledby="nyx-clo
  <button class="session-switch" id="nyx-switch-login" type="button" aria-expanded="false" aria-controls="nyx-switch-help">About account views</button></div>
  <div id="nyx-login-add-help" hidden role="region" aria-label="Add a Google login">
  <strong>Keep your existing account connected.</strong>
- <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyx Dev' : 'NestNyx Pro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
+ <p>To connect another NestNyx Google identity, use ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts → Connect another account, when available. Complete Google OAuth there, then reopen this panel.</p>
  <p>ChatGPT owns the Google login picker. NestNyx cannot start that native picker inside an MCP Apps iframe. This panel's cloud-account selector only shows storage authorized to the current login.</p>
  </div>
  <div id="nyx-switch-help" hidden role="region" aria-label="How multi-account views work">
  <strong>Both Google logins remain independently connected.</strong>
  <p>Switch account asks ChatGPT to open a fresh working panel using the other connected Google login. If there are several alternatives, choose the login in ChatGPT. This panel remains bound to its original login.</p>
  <p>View linked accounts is a separate read-only comparison. Every operation requires the selected panel's own authenticated owner and grants; no private credentials are inherited.</p>
- <p>Manage the two native logins under ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyx Dev' : 'NestNyx Pro'} → Connected accounts.</p>
+ <p>Manage the two native logins under ChatGPT Settings → Plugins → ${connectionsIsDev ? 'NestNyxDev' : 'NestNyxPro'} → Connected accounts.</p>
  </div>
  <p class="account-detail" id="nyx-active-identity">No active cloud account selected.</p>
  </div>
@@ -1226,7 +1226,7 @@ ready.then(()=>{
 // The sidebar/home launcher receives its own resource title, not a duplicate tab.
 // Both views keep exactly the same authenticated owner-scoped RPC behaviour.
 export const CONNECTIONS_HOME_HTML = CONNECTIONS_PANEL_HTML
-  .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyx Dev · Home' : 'NestNyx Pro · Home')+'</title>')
+  .replace(/<title>[^<]*<\/title>/, '<title>'+(connectionsIsDev ? 'NestNyxDev · Home' : 'NestNyxPro · Home')+'</title>')
   .replace('<span class="muted">Connections</span>', '<span class="muted">Home</span>');
 
 /** Serve optional controls only in the authenticated staging owner's resource. */
